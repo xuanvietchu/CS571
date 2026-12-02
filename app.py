@@ -16,9 +16,75 @@ LABELS = {c: c.replace('_', ' ').title() for c in [*SCORES, 'living_area',
 COLORS = ['#2f6fed', '#e8873a', '#2e9d6a']
 SCALE = [[0, '#3b6fe0'], [1/3, '#3fc1a5'], [2/3, '#f2d14b'], [1, '#e5533d']]
 
+DASHBOARD_CSS = """
+<style>
+[data-testid="stHeader"] {
+    background: transparent;
+}
+.block-container {
+    max-width: 1440px;
+    padding: 2rem 1.5rem 4rem;
+}
+h1 {
+    font-size: clamp(1.8rem, 3vw, 2.4rem);
+    letter-spacing: -0.035em;
+    margin-bottom: 0.15rem;
+}
+h2, h3 {
+    letter-spacing: -0.02em;
+}
+[data-testid="stMetric"] {
+    height: 100%;
+    padding: 0.9rem 1rem;
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, currentColor 3%, transparent);
+}
+[data-testid="stMetricValue"] {
+    font-size: clamp(1.1rem, 2vw, 1.6rem);
+}
+[data-testid="stVerticalBlockBorderWrapper"] {
+    border-radius: 12px;
+}
+[data-testid="stPlotlyChart"] {
+    border-radius: 8px;
+}
+[data-testid="stDataFrame"] {
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+    border-radius: 10px;
+    overflow: hidden;
+}
+@media (max-width: 700px) {
+    .block-container {
+        padding: 1.25rem 0.75rem 2rem;
+    }
+}
+</style>
+"""
+
 @st.cache_data
 def load_data():
     sales = pd.read_csv(ROOT / 'sales.csv')
+    close_dates = pd.to_datetime(sales['closeDate'], errors='coerce', utc=True)
+    sales = sales.rename(columns={
+        'assessmentClass': 'property_class',
+        'bathroomsCount': 'bathrooms',
+        'bedroomsCount': 'bedrooms',
+        'livingArea': 'living_area',
+        'lotSizeArea': 'lot_size',
+        'yearBuilt': 'year_built',
+        'neighbourhoodName': 'neighbourhood',
+        'lat': 'latitude',
+        'lon': 'longitude',
+        'walkscore': 'walk_score',
+        'transitscore': 'transit_score',
+        'bikescore': 'bike_score',
+    })
+    in_period = close_dates.ge(pd.Timestamp('2025-12-01', tz='UTC')) & close_dates.lt(
+        pd.Timestamp('2026-10-01', tz='UTC')
+    )
+    sales = sales.loc[in_period & sales.price.notna()].copy()
+    sales['month'] = close_dates.loc[sales.index].dt.strftime('%Y-%m')
     geo = json.loads((ROOT / 'neighbourhoods.geojson').read_text())
     typical = summary(sales, ['neighbourhood', 'property_class'], 10)
     sales = sales.join(typical['median'].rename('typical_price'),
@@ -42,18 +108,39 @@ def money(value):
 
 
 def filters(data):
-    with st.sidebar:
-        st.header('Filters')
-        if st.button('Reset filters'):
+    with st.container(border=True):
+        heading, reset = st.columns([5, 1])
+        with heading:
+            st.markdown('#### Refine sales')
+        with reset:
+            reset_clicked = st.button('Reset filters')
+        if reset_clicked:
             for key in ['cls', 'bed', 'bath', 'minimum', 'maximum', 'nb', *SCORES]:
                 st.session_state.pop(key, None)
-        cls = st.selectbox('Property class', ['All', *sorted(data.property_class.unique())], key='cls')
-        bed = st.selectbox('Bedrooms', ['All', '1', '2', '3', '4', '5+'], key='bed')
-        bath = st.selectbox('Bathrooms', ['All', '1', '2', '3', '4+'], key='bath')
-        minimum = st.number_input('Min price', min_value=0, step=10000, value=0, key='minimum')
-        maximum = st.number_input('Max price (0 = any)', min_value=0, step=10000, value=0, key='maximum')
-        limits = {c: st.number_input('Min ' + LABELS[c], 0, 100, 0, key=c) for c in SCORES}
-        nb = st.selectbox('Neighbourhood', ['All', *sorted(data.neighbourhood.dropna().unique())], key='nb')
+
+        cls_col, bed_col, bath_col, min_col, max_col, nb_col = st.columns(
+            [1.35, 0.8, 0.8, 1, 1, 1.5]
+        )
+        cls = cls_col.selectbox(
+            'Property class', ['All', *sorted(data.property_class.unique())], key='cls'
+        )
+        bed = bed_col.selectbox('Bedrooms', ['All', '1', '2', '3', '4', '5+'], key='bed')
+        bath = bath_col.selectbox('Bathrooms', ['All', '1', '2', '3', '4+'], key='bath')
+        minimum = min_col.number_input('Min price', min_value=0, step=10000, value=0, key='minimum')
+        maximum = max_col.number_input(
+            'Max price (0 = any)', min_value=0, step=10000, value=0, key='maximum'
+        )
+        nb = nb_col.selectbox(
+            'Neighbourhood', ['All', *sorted(data.neighbourhood.dropna().unique())], key='nb'
+        )
+        with st.expander('Accessibility score filters'):
+            score_cols = st.columns(3)
+            limits = {
+                score: column.slider(
+                    'Minimum ' + LABELS[score], 0, 100, 0, key=score
+                )
+                for score, column in zip(SCORES, score_cols)
+            }
     mask = data.price.ge(minimum)
     if maximum:
         mask &= data.price.le(maximum)
@@ -75,12 +162,13 @@ def kpis(data):
     area = valid.living_area.median()
     year = data.year_built.replace(0, np.nan).median()
     values = [('Sales', f'{len(data):,}'), ('Median price', money(data.price.median())),
-              ('Typical range (5–95%)', f'{money(quantile(data.price,.05))} – {money(quantile(data.price,.95))}'),
+              ('Typical range (5–95%)', f'${quantile(data.price,.05)/1000:.0f}K – ${quantile(data.price,.95)/1000:.0f}K'),
               ('Median $ per sq ft', money((valid.price / valid.living_area).median())),
               ('Median living area', f'{area:,.0f} sq ft' if pd.notna(area) else 'n/a'),
               ('Median year built', f'{year:.0f}' if pd.notna(year) else 'n/a')]
-    for col, (label, value) in zip(st.columns(6), values):
-        col.metric(label, value)
+    columns = st.columns(6)
+    for column, (label, value) in zip(columns, values):
+        column.metric(label, value)
 
 
 def sales_map(data, geo, mode, selected):
@@ -171,59 +259,93 @@ def outliers(data):
 
 
 def chart(fig, key, selectable=False):
-    fig.update_layout(height=350,margin=dict(l=10,r=10,t=15,b=10),legend=dict(orientation='h'))
+    fig.update_layout(
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        font=dict(family='Arial, sans-serif', size=12),
+        height=350,
+        margin=dict(l=10, r=10, t=15, b=10),
+        legend=dict(orientation='h', yanchor='bottom', y=1.02, xanchor='left', x=0),
+    )
     if selectable:
-        return st.plotly_chart(fig,key=key,on_select='rerun',selection_mode='points')
-    st.plotly_chart(fig,key=key)
+        return st.plotly_chart(
+            fig, key=key, theme='streamlit', on_select='rerun', selection_mode='points'
+        )
+    st.plotly_chart(fig, key=key, theme='streamlit')
 
 
 def main():
-    st.set_page_config(page_title='Edmonton Housing Sales',layout='wide')
+    st.set_page_config(page_title='Edmonton Housing Sales', layout='wide')
+    st.markdown(DASHBOARD_CSS, unsafe_allow_html=True)
     data,geo = load_data()
-    st.title('Edmonton Housing Sales Dashboard')
-    st.caption(f'{len(data):,} sales closed Dec 2025 to Sep 2026. No July 2026 sales appear in the data. Two earlier sales were excluded in the original.')
+    st.title('Edmonton Housing Sales')
+    st.caption(f'{len(data):,} sales closed Dec 2025 to Sep 2026. No July 2026 sales appear in the data. Two earlier sales are excluded.')
     base,filtered,selected = filters(data)
+    st.caption(f'Showing {len(filtered):,} of {len(data):,} sales with the current filters.')
     kpis(filtered)
-    st.subheader('Sales map')
-    mode = st.radio('Map view',['Neighbourhood median price','Individual sales'],horizontal=True)
-    st.caption('Explore geographic price patterns. Zoom, pan and hover for details. Use the neighbourhood filter to explore an area.')
-    st.plotly_chart(sales_map(base,geo,mode,selected),key='map')
+    with st.container(border=True):
+        st.subheader('Sales map')
+        mode = st.radio(
+            'Map view',
+            ['Neighbourhood median price', 'Individual sales'],
+            horizontal=True,
+            label_visibility='collapsed',
+        )
+        st.caption('Explore geographic price patterns. Zoom, pan and hover for details.')
+        st.plotly_chart(sales_map(base, geo, mode, selected), key='map')
     if filtered.empty:
-        st.info('No sales match the current filters.')
-    months = pd.period_range(data.month.min(),data.month.max(),freq='M').astype(str).tolist()
+        st.info('No sales match these filters. Adjust a filter or reset to see results.')
+    month_values = data.month.dropna()
+    months = pd.period_range(month_values.min(), month_values.max(), freq='M').astype(str).tolist()
     left,right = st.columns(2)
     with left:
-        st.subheader('Median price and sales volume by month')
-        st.caption('Median price requires at least 10 sales per month.')
-        chart(monthly(filtered,months),'monthly')
+        with st.container(border=True):
+            st.subheader('Median price and sales volume by month')
+            st.caption('Median price requires at least 10 sales per month.')
+            chart(monthly(filtered,months),'monthly')
     with right:
-        st.subheader('Neighbourhood ranking')
-        highest = st.radio('Ranking',['Highest median','Lowest median'],horizontal=True)=='Highest median'
-        st.caption('Top 12 neighbourhoods with at least 15 sales.')
-        chart(ranking(base,highest,selected),'ranking')
+        with st.container(border=True):
+            st.subheader('Neighbourhood ranking')
+            highest = st.radio(
+                'Ranking',
+                ['Highest median', 'Lowest median'],
+                horizontal=True,
+                label_visibility='collapsed',
+            ) == 'Highest median'
+            st.caption('Top 12 neighbourhoods with at least 15 sales.')
+            chart(ranking(base,highest,selected),'ranking')
     left,right = st.columns(2)
     with left:
-        st.subheader('Price distribution')
-        st.caption('Sales per $100K band.')
-        chart(distribution(filtered),'distribution')
+        with st.container(border=True):
+            st.subheader('Price distribution')
+            st.caption('Sales per $100K band.')
+            chart(distribution(filtered),'distribution')
     with right:
-        st.subheader('Median price by property class')
-        st.caption('At least 10 sales per class.')
-        chart(property_classes(filtered),'classes')
+        with st.container(border=True):
+            st.subheader('Median price by property class')
+            st.caption('At least 10 sales per class.')
+            chart(property_classes(filtered),'classes')
     left,right = st.columns(2)
     with left:
-        st.subheader('Price vs property characteristics')
-        variable = st.selectbox('Characteristic',['living_area','lot_size','year_built','bedrooms','bathrooms',*SCORES],format_func=LABELS.get)
-        fig,rho,n = scatter(filtered,variable)
-        st.caption(f'Spearman correlation: {rho:.2f}; {n:,} positive recorded values. Plot shows up to 1,200 sales below $2M and the 99th percentile of the characteristic.')
-        chart(fig,'scatter')
+        with st.container(border=True):
+            st.subheader('Price vs property characteristics')
+            variable = st.selectbox(
+                'Characteristic',
+                ['living_area','lot_size','year_built','bedrooms','bathrooms',*SCORES],
+                format_func=LABELS.get,
+            )
+            fig,rho,n = scatter(filtered,variable)
+            st.caption(f'Spearman correlation: {rho:.2f}; {n:,} positive recorded values. Plot shows up to 1,200 sales below $2M and the 99th percentile of the characteristic.')
+            chart(fig,'scatter')
     with right:
-        st.subheader('Median price by accessibility score')
-        st.caption('Walk, transit and bike score bands with at least 5 sales.')
-        chart(accessibility(filtered),'accessibility')
-    st.subheader('Unusual transactions')
-    st.caption('Compared with the full dataset median for the same neighbourhood and class (at least 10 sales).')
-    st.dataframe(outliers(filtered),hide_index=True,column_config={'price':st.column_config.NumberColumn('Sale price',format='dollar'),'typical_price':st.column_config.NumberColumn('Typical price',format='dollar'),'price_ratio':st.column_config.NumberColumn('Price vs typical',format='%.2fx')})
+        with st.container(border=True):
+            st.subheader('Median price by accessibility score')
+            st.caption('Walk, transit and bike score bands with at least 5 sales.')
+            chart(accessibility(filtered),'accessibility')
+    with st.container(border=True):
+        st.subheader('Unusual transactions')
+        st.caption('Compared with the full dataset median for the same neighbourhood and class (at least 10 sales).')
+        st.dataframe(outliers(filtered),hide_index=True,column_config={'price':st.column_config.NumberColumn('Sale price',format='dollar'),'typical_price':st.column_config.NumberColumn('Typical price',format='dollar'),'price_ratio':st.column_config.NumberColumn('Price vs typical',format='%.2fx')})
 
 if __name__ == '__main__':
     main()
