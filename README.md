@@ -3,6 +3,13 @@
 Install and run from this folder:
 
 ```sh
+python3 -m venv .venv
+
+source .venv/bin/activate #mac
+.venv\Scripts\activate.bat #windows
+```
+
+```sh
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
