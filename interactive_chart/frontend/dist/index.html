@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--app-bg, #fff);
+        color: var(--app-text, #1b2430);
+        font-size: 12px;
+      }
+      #app {
+        position: relative;
+        width: 100%;
+      }
+      #toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 30px;
+        gap: 12px;
+      }
+      #status {
+        color: var(--app-text, #1b2430);
+        opacity: 0.72;
+      }
+      #actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      #map-modes {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #map-modes[hidden] {
+        display: none;
+      }
+      #legend {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--app-text, #1b2430);
+        opacity: 0.8;
+        white-space: nowrap;
+      }
+      #legend[hidden] {
+        display: none;
+      }
+      #legend-gradient {
+        width: 100px;
+        height: 8px;
+        border-radius: 4px;
+      }
+      button {
+        border: 1px solid var(--app-border, #d9dee7);
+        border-radius: 6px;
+        padding: 4px 9px;
+        background: var(--app-bg, #fff);
+        color: var(--app-text, #1b2430);
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--app-primary, #2f6fed);
+      }
+      #map-modes button[aria-pressed="true"] {
+        border-color: var(--app-primary, #2f6fed);
+        background: var(--app-primary, #2f6fed);
+        color: #fff;
+      }
+      #map-modes button {
+        display: grid;
+        width: 32px;
+        height: 30px;
+        padding: 4px;
+        place-items: center;
+      }
+      #map-modes button:focus-visible {
+        outline: 2px solid var(--app-primary, #2f6fed);
+        outline-offset: 2px;
+      }
+      #map-modes svg {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-width: 1.7;
+      }
+      #canvas {
+        display: block;
+        width: 100%;
+        border-radius: 8px;
+        background: var(--app-bg, #fff);
+        touch-action: none;
+        cursor: grab;
+      }
+      #canvas.select-mode {
+        cursor: crosshair;
+      }
+      #canvas.select-mode.has-feature {
+        cursor: pointer;
+      }
+      #canvas.dragging {
+        cursor: grabbing;
+      }
+      #tooltip {
+        position: fixed;
+        display: none;
+        z-index: 4;
+        max-width: 280px;
+        padding: 7px 9px;
+        border: 1px solid var(--app-border, #d9dee7);
+        border-radius: 7px;
+        background: var(--app-secondary, #fff);
+        color: var(--app-text, #1b2430);
+        box-shadow: 0 2px 10px #0003;
+        pointer-events: none;
+        white-space: pre-line;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="toolbar">
+        <span id="status"></span>
+        <div id="actions">
+          <div id="map-modes" role="group" aria-label="Map cursor mode" hidden>
+            <button id="pan-mode" type="button" aria-label="Pan map" aria-pressed="true" title="Drag to move the map">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v18M3 12h18M12 3 9 6m3-3 3 3M21 12l-3-3m3 3-3 3M12 21l-3-3m3 3 3-3M3 12l3-3m-3 3 3 3" />
+              </svg>
+            </button>
+            <button id="select-mode" type="button" aria-label="Select neighbourhood" aria-pressed="false" title="Hover and click a neighbourhood">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 3v17l5-4 3 5 3-2-3-5 7-1L4 3Z" />
+              </svg>
+            </button>
+          </div>
+          <div id="legend" hidden>
+            <span id="legend-min"></span>
+            <span id="legend-gradient"></span>
+            <span id="legend-max"></span>
+          </div>
+          <button id="reset" type="button">Reset view</button>
+        </div>
+      </div>
+      <canvas id="canvas" aria-label="Interactive housing data chart"></canvas>
+      <div id="tooltip" role="status"></div>
+    </div>
+    <script src="./index.js"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+1. Data Clearly Explained — 2.25 points
+The team should clearly explain:
+What the dataset contains
+Where the data comes from.
+Important attributes, relationships, or structures in the data.
+Any relevant characteristics or limitations of the data.
+Our project uses a privately collected Edmonton housing sales dataset containing approximately 15,000 property transactions and 26 attributes. The transactions cover a ten-month period from December 2025 to September 2026.
+The data was collected from two main sources: HonestDoor, a Canadian proptech platform for property and transaction information; and Walk Score for neighbourhood accessibility metrics.
+What makes this dataset interesting is that it combines financial, physical, geographic, temporal, and accessibility information, allowing us to explore the housing market from multiple perspectives. However, the dataset has some limitations, including missing construction characteristics and a relatively short time period. Furthermore, transaction data for June 2026 is missing.
+2. Problem Clearly Explained and Motivated — 9 points
+The team should clearly communicate:
+Who the intended users are.
+What problem these users face.
+What analytical questions or tasks they need to address.
+Why is the problem meaningful or important?
+Why visualization is an appropriate way to support these users and tasks.
+Primary audience: prospective homebuyers, property owners interested in the Edmonton housing market. 
+	Background: People who have a general understanding of real estate concepts, including property types, sale prices, and property sizes. They may have varying levels of experience with the Edmonton real estate market but are not expected to possess specialized knowledge of statistics, programming, or data science. 
+Secondary audience: real estate investors interested in the Edmonton housing market investment and casual users who are interested in housing market exploration in general. 
+Background: Real estate investors may have experience evaluating properties as financial assets and are interested in identifying potentially profitable opportunities, comparing neighbourhoods, and understanding factors associated with property values. Casual users may have no immediate housing-related decisions to make and are instead interested in exploring the market out of curiosity, learning about housing trends, or understanding how property prices and characteristics vary across Edmonton. They may have varying levels of familiarity with real estate but are not expected to possess specialized knowledge of statistics, programming, or data science. 
+Tasks supported by Dashboard: 
+Explore property transactions: Browse the distribution of property sales across Edmonton. 
+Compare property prices: Filter and compare sale prices across neighbourhoods and property categories to identify areas that fit their budgets or investment criteria. 
+Examine property characteristics: Investigate how different construction variables relate to property sale prices. 
+Investigate geographic patterns: Use an interactive map to locate property transactions and identify geographic variations in sale prices across Edmonton neighbourhoods. 
+Evaluate neighbourhood accessibility: Explore accessibility relationships with property prices. 
+Identify potentially attractive properties and neighbourhoods: Combine information about sale prices, property characteristics, location, and accessibility to identify properties and neighbourhoods that align with their purchasing or investment preferences. 

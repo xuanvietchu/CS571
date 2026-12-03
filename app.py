@@ -8,13 +8,18 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import streamlit.components.v1 as components
 
 ROOT = Path(__file__).resolve().parent
 SCORES = ['walk_score', 'transit_score', 'bike_score']
+DISPLAY_POINT_LIMIT = 1200
 LABELS = {c: c.replace('_', ' ').title() for c in [*SCORES, 'living_area',
           'lot_size', 'year_built', 'bedrooms', 'bathrooms', 'price', 'property_class']}
 COLORS = ['#2f6fed', '#e8873a', '#2e9d6a']
 SCALE = [[0, '#3b6fe0'], [1/3, '#3fc1a5'], [2/3, '#f2d14b'], [1, '#e5533d']]
+INTERACTIVE_CHART = components.declare_component(
+    'interactive_chart', path=str(ROOT / 'interactive_chart' / 'frontend' / 'dist')
+)
 
 DASHBOARD_CSS = """
 <style>
@@ -107,16 +112,27 @@ def money(value):
     return f'${value:,.0f}' if pd.notna(value) else 'n/a'
 
 
+def reset_filter_state():
+    defaults = {
+        'cls': 'All',
+        'bed': 'All',
+        'bath': 'All',
+        'minimum': 0,
+        'maximum': 0,
+        'nb': 'All',
+    }
+    defaults.update({score: 0 for score in SCORES})
+    for key, value in defaults.items():
+        st.session_state[key] = value
+
+
 def filters(data):
     with st.container(border=True):
         heading, reset = st.columns([5, 1])
         with heading:
             st.markdown('#### Refine sales')
         with reset:
-            reset_clicked = st.button('Reset filters')
-        if reset_clicked:
-            for key in ['cls', 'bed', 'bath', 'minimum', 'maximum', 'nb', *SCORES]:
-                st.session_state.pop(key, None)
+            st.button('Reset filters', on_click=reset_filter_state)
 
         cls_col, bed_col, bath_col, min_col, max_col, nb_col = st.columns(
             [1.35, 0.8, 0.8, 1, 1, 1.5]
@@ -171,33 +187,76 @@ def kpis(data):
         column.metric(label, value)
 
 
-def sales_map(data, geo, mode, selected):
+@st.cache_data
+def geo_bounds(geo):
+    coordinates = [
+        point
+        for feature in geo['features']
+        for ring in feature['geometry']['coordinates']
+        for point in ring
+    ]
+    return {
+        'west': min(point[0] for point in coordinates),
+        'east': max(point[0] for point in coordinates),
+        'south': min(point[1] for point in coordinates),
+        'north': max(point[1] for point in coordinates),
+    }
+
+
+def map_plot_data(data, geo, mode, selected, view):
     stats = summary(data, 'neighbourhood', 3)
-    polygons = pd.DataFrame([{'id': f['id'], 'neighbourhood': f['properties']['neighbourhood']} for f in geo['features']])
-    polygons = polygons.join(stats, on='neighbourhood')
-    fig = go.Figure()
-    common = dict(geojson=geo, locations=polygons.id, featureidkey='id', marker_line_width=.5)
-    fig.add_trace(go.Choropleth(**common, z=np.zeros(len(polygons)), colorscale=[[0,'#dce1e8'],[1,'#dce1e8']], showscale=False, hoverinfo='skip'))
-    if mode == 'Neighbourhood median price':
-        low, high = quantile(stats['median'], .05), quantile(stats['median'], .95)
-        if not stats.empty:
-            fig.add_trace(go.Choropleth(**common, z=polygons['median'], text=polygons.neighbourhood,
-                customdata=polygons[['neighbourhood','sales']], colorscale=SCALE, zmin=low, zmax=max(high,low+1),
-                colorbar_title='Price ($)', hovertemplate='%{text}<br>Median: $%{z:,.0f}<br>Sales: %{customdata[1]}<extra></extra>'))
+    stats_by_neighbourhood = stats.to_dict(orient='index')
+    features = []
+    for feature in geo['features']:
+        name = feature['properties']['neighbourhood']
+        values = stats_by_neighbourhood.get(name, {})
+        features.append({
+            'name': name,
+            'coordinates': feature['geometry']['coordinates'],
+            'median': float(values['median']) if pd.notna(values.get('median')) else None,
+            'sales': int(values['sales']) if pd.notna(values.get('sales')) else 0,
+        })
+
+    if mode == 'Individual sales':
+        frame = data.dropna(subset=['latitude', 'longitude', 'price'])
+        if view and view.get('bounds'):
+            bounds = view['bounds']
+            frame = frame[
+                frame.latitude.between(bounds['south'], bounds['north'])
+                & frame.longitude.between(bounds['west'], bounds['east'])
+            ]
+        total = len(frame)
+        visible = (
+            frame.sample(DISPLAY_POINT_LIMIT, random_state=42)
+            if total > DISPLAY_POINT_LIMIT else frame
+        )
+        points = [
+            [float(row.latitude), float(row.longitude), float(row.price),
+             str(row.address), str(row.neighbourhood)]
+            for row in visible.itertuples()
+        ]
     else:
-        low, high = quantile(data.price,.05), quantile(data.price,.95)
-        if not data.empty:
-            fig.add_trace(go.Scattergeo(lat=data.latitude, lon=data.longitude, text=data.address,
-                customdata=data[['neighbourhood','price']], mode='markers', marker=dict(size=4, color=data.price,
-                colorscale=SCALE, cmin=low, cmax=max(high,low+1), showscale=True, colorbar_title='Price ($)',
-                opacity=np.where(data.neighbourhood.eq(selected) | (selected=='All'), .85, .15)),
-                hovertemplate='%{text}<br>%{customdata[0]}<br>$%{customdata[1]:,.0f}<extra></extra>'))
-    if selected != 'All':
-        ids = polygons[polygons.neighbourhood.eq(selected)].id
-        fig.add_trace(go.Choropleth(geojson=geo, locations=ids, z=[0]*len(ids), colorscale=[[0,'rgba(0,0,0,0)'],[1,'rgba(0,0,0,0)']], marker_line_color='#202020', marker_line_width=2, showscale=False, hoverinfo='skip'))
-    fig.update_geos(fitbounds='locations', visible=False, projection_type='mercator')
-    fig.update_layout(height=500, margin=dict(l=0,r=0,t=0,b=0), showlegend=False)
-    return fig
+        total = 0
+        points = []
+    price_low, price_high = quantile(data.price, .05), quantile(data.price, .95)
+    median_low, median_high = quantile(stats['median'], .05), quantile(stats['median'], .95)
+    return {
+        'neighbourhoods': features,
+        'points': points,
+        'total': total,
+        'full_bounds': geo_bounds(geo),
+        'view': view,
+        'selected': selected,
+        'median_range': [
+            float(median_low) if pd.notna(median_low) else 0,
+            float(median_high) if pd.notna(median_high) else 1,
+        ],
+        'sales_range': [
+            float(price_low) if pd.notna(price_low) else 0,
+            float(price_high) if pd.notna(price_high) else 1,
+        ],
+        'color_scale': SCALE,
+    }
 
 
 def monthly(data, months):
@@ -229,14 +288,56 @@ def property_classes(data):
     return px.bar(stats,x='median',y='property_class',orientation='h',hover_data=['sales'],labels={'median':'Median price','property_class':''}).update_xaxes(tickprefix='$')
 
 
-def scatter(data, variable):
+def chart_range(values):
+    low, high = float(values.min()), float(values.max())
+    padding = max((high - low) * .03, abs(high) * .01, 1)
+    return low - padding, high + padding
+
+
+def scatter_data(data, variable, view):
     valid = data[data[variable].gt(0)]
     rho = valid[variable].rank().corr(valid.price.rank()) if len(valid)>=10 else np.nan
-    sample = valid[(valid.price<2e6)&(valid[variable]<=quantile(valid[variable],.99))]
-    sample = sample.sample(min(1200,len(sample)),random_state=42)
-    fig = px.scatter(sample,x=variable,y='price',labels=LABELS,opacity=.6)
-    fig.update_yaxes(tickprefix='$')
-    return fig, rho, len(valid)
+    eligible = valid[(valid.price < 2e6) & (valid[variable] <= quantile(valid[variable], .99))]
+    if eligible.empty:
+        return {
+            'points': [], 'total': 0, 'rho': rho, 'valid_count': len(valid),
+            'full_bounds': {'xMin': 0, 'xMax': 1, 'yMin': 0, 'yMax': 1},
+            'view': None,
+        }
+
+    x_min, x_max = chart_range(eligible[variable])
+    y_min, y_max = chart_range(eligible.price)
+    full_bounds = {'xMin': x_min, 'xMax': x_max, 'yMin': y_min, 'yMax': y_max}
+    current_view = view or full_bounds
+    current_view = {
+        'xMin': max(x_min, float(current_view['xMin'])),
+        'xMax': min(x_max, float(current_view['xMax'])),
+        'yMin': max(y_min, float(current_view['yMin'])),
+        'yMax': min(y_max, float(current_view['yMax'])),
+    }
+    if current_view['xMin'] >= current_view['xMax'] or current_view['yMin'] >= current_view['yMax']:
+        current_view = full_bounds
+
+    visible = eligible[
+        eligible[variable].between(current_view['xMin'], current_view['xMax'])
+        & eligible.price.between(current_view['yMin'], current_view['yMax'])
+    ]
+    displayed = (
+        visible.sample(DISPLAY_POINT_LIMIT, random_state=42)
+        if len(visible) > DISPLAY_POINT_LIMIT else visible
+    )
+    points = [
+        [float(getattr(row, variable)), float(row.price), str(row.address), str(row.neighbourhood)]
+        for row in displayed.itertuples()
+    ]
+    return {
+        'points': points,
+        'total': len(visible),
+        'rho': rho,
+        'valid_count': len(valid),
+        'full_bounds': full_bounds,
+        'view': current_view,
+    }
 
 
 def accessibility(data):
@@ -274,10 +375,25 @@ def chart(fig, key, selectable=False):
     st.plotly_chart(fig, key=key, theme='streamlit')
 
 
+def apply_map_selection(data):
+    selection = st.session_state.get('interactive_map')
+    if not isinstance(selection, dict) or selection.get('event') != 'select_neighbourhood':
+        return
+    event_id = selection.get('eventId')
+    neighbourhood = selection.get('neighbourhood')
+    if not event_id or event_id == st.session_state.get('_last_map_selection'):
+        return
+    if neighbourhood in set(data.neighbourhood.dropna().unique()):
+        current = st.session_state.get('nb', 'All')
+        st.session_state['nb'] = 'All' if current == neighbourhood else neighbourhood
+    st.session_state['_last_map_selection'] = event_id
+
+
 def main():
     st.set_page_config(page_title='Edmonton Housing Sales', layout='wide')
     st.markdown(DASHBOARD_CSS, unsafe_allow_html=True)
     data,geo = load_data()
+    apply_map_selection(data)
     st.title('Edmonton Housing Sales')
     st.caption(f'{len(data):,} sales closed Dec 2025 to Sep 2026. No July 2026 sales appear in the data. Two earlier sales are excluded.')
     base,filtered,selected = filters(data)
@@ -291,8 +407,28 @@ def main():
             horizontal=True,
             label_visibility='collapsed',
         )
-        st.caption('Explore geographic price patterns. Zoom, pan and hover for details.')
-        st.plotly_chart(sales_map(base, geo, mode, selected), key='map')
+        st.caption(
+            'Use Pan to move around, or Select to hover and click a neighbourhood. Scroll to zoom. '
+            f'Individual sales show up to {DISPLAY_POINT_LIMIT:,} points per view.'
+        )
+        map_state = st.session_state.get('interactive_map') or {}
+        map_data = map_plot_data(base, geo, mode, selected, map_state.get('view'))
+        INTERACTIVE_CHART(
+            kind='map',
+            mode=mode,
+            neighbourhoods=map_data['neighbourhoods'],
+            points=map_data['points'],
+            total=map_data['total'],
+            fullBounds=map_data['full_bounds'],
+            view=map_data['view'],
+            selected=map_data['selected'],
+            medianRange=map_data['median_range'],
+            salesRange=map_data['sales_range'],
+            colorScale=map_data['color_scale'],
+            height=500,
+            key='interactive_map',
+            default=None,
+        )
     if filtered.empty:
         st.info('No sales match these filters. Adjust a filter or reset to see results.')
     month_values = data.month.dropna()
@@ -334,9 +470,26 @@ def main():
                 ['living_area','lot_size','year_built','bedrooms','bathrooms',*SCORES],
                 format_func=LABELS.get,
             )
-            fig,rho,n = scatter(filtered,variable)
-            st.caption(f'Spearman correlation: {rho:.2f}; {n:,} positive recorded values. Plot shows up to 1,200 sales below $2M and the 99th percentile of the characteristic.')
-            chart(fig,'scatter')
+            scatter_key = f'interactive_scatter_{variable}'
+            scatter_state = st.session_state.get(scatter_key) or {}
+            chart_data = scatter_data(filtered, variable, scatter_state.get('view'))
+            rho = chart_data['rho']
+            st.caption(
+                f"Spearman correlation: {rho:.2f}; {chart_data['valid_count']:,} positive "
+                f"recorded values. Up to {DISPLAY_POINT_LIMIT:,} sales are shown in the visible area."
+            )
+            INTERACTIVE_CHART(
+                kind='scatter',
+                variable=variable,
+                xLabel=LABELS[variable],
+                points=chart_data['points'],
+                total=chart_data['total'],
+                fullBounds=chart_data['full_bounds'],
+                view=chart_data['view'],
+                height=390,
+                key=scatter_key,
+                default=None,
+            )
     with right:
         with st.container(border=True):
             st.subheader('Median price by accessibility score')
