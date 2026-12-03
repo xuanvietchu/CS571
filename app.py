@@ -13,6 +13,16 @@ import streamlit.components.v1 as components
 ROOT = Path(__file__).resolve().parent
 SCORES = ['walk_score', 'transit_score', 'bike_score']
 DISPLAY_POINT_LIMIT = 1200
+SEARCH_COLUMNS = (
+    'address',
+    'house_style',
+    'L_exteriorConstruction1',
+    'L_extras',
+    'L_flooringType',
+    'L_foundationType',
+    'L_heating',
+    'L_roofMaterial',
+)
 LABELS = {c: c.replace('_', ' ').title() for c in [*SCORES, 'living_area',
           'lot_size', 'year_built', 'bedrooms', 'bathrooms', 'price', 'property_class']}
 COLORS = ['#2f6fed', '#e8873a', '#2e9d6a']
@@ -84,12 +94,14 @@ def load_data():
         'walkscore': 'walk_score',
         'transitscore': 'transit_score',
         'bikescore': 'bike_score',
+        'houseStyle': 'house_style',
     })
     in_period = close_dates.ge(pd.Timestamp('2025-12-01', tz='UTC')) & close_dates.lt(
         pd.Timestamp('2026-10-01', tz='UTC')
     )
     sales = sales.loc[in_period & sales.price.notna()].copy()
     sales['month'] = close_dates.loc[sales.index].dt.strftime('%Y-%m')
+    sales['close_date'] = close_dates.loc[sales.index]
     geo = json.loads((ROOT / 'neighbourhoods.geojson').read_text())
     typical = summary(sales, ['neighbourhood', 'property_class'], 10)
     sales = sales.join(typical['median'].rename('typical_price'),
@@ -112,6 +124,21 @@ def money(value):
     return f'${value:,.0f}' if pd.notna(value) else 'n/a'
 
 
+def filter_searchable_sales(data, search_term):
+    terms = [term.strip() for term in search_term.split(',') if term.strip()]
+    if not terms:
+        return data
+    searchable = data.loc[:, SEARCH_COLUMNS].astype('string')
+    matches = pd.Series(False, index=data.index)
+    for term in terms:
+        matches |= searchable.apply(
+            lambda column: column.str.contains(
+                term, case=False, regex=False, na=False
+            )
+        ).any(axis=1)
+    return data.loc[matches]
+
+
 def reset_filter_state():
     defaults = {
         'cls': 'All',
@@ -120,10 +147,45 @@ def reset_filter_state():
         'minimum': 0,
         'maximum': 0,
         'nb': 'All',
+        'garage': 'All',
+        'basement': 'All',
+        'transaction_search': '',
     }
     defaults.update({score: 0 for score in SCORES})
     for key, value in defaults.items():
         st.session_state[key] = value
+
+
+def clear_pinned_sale():
+    st.session_state['pinned_sale'] = None
+
+
+def serializable_sale_value(value):
+    if pd.isna(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.strftime('%Y-%m-%d')
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def sale_details_record(sale_id, row):
+    return {
+        'id': int(sale_id),
+        'latitude': float(row.latitude),
+        'longitude': float(row.longitude),
+        'close_date': serializable_sale_value(row.close_date),
+        'address': str(row.address),
+        'neighbourhood': str(row.neighbourhood),
+        'price': float(row.price),
+        'property_class': serializable_sale_value(row.property_class),
+        'bedrooms': serializable_sale_value(row.bedrooms),
+        'bathrooms': serializable_sale_value(row.bathrooms),
+        'living_area': serializable_sale_value(row.living_area),
+        'lot_size': serializable_sale_value(row.lot_size),
+        'year_built': serializable_sale_value(row.year_built),
+    }
 
 
 def filters(data):
@@ -149,28 +211,180 @@ def filters(data):
         nb = nb_col.selectbox(
             'Neighbourhood', ['All', *sorted(data.neighbourhood.dropna().unique())], key='nb'
         )
-        with st.expander('Accessibility score filters'):
-            score_cols = st.columns(3)
-            limits = {
-                score: column.slider(
-                    'Minimum ' + LABELS[score], 0, 100, 0, key=score
-                )
-                for score, column in zip(SCORES, score_cols)
+
+    with st.expander(
+        'Advanced filters and transaction details',
+        key='advanced_filters_open',
+        on_change='rerun',
+    ):
+        score_cols = st.columns(3)
+        limits = {
+            score: column.slider(
+                'Minimum ' + LABELS[score], 0, 100, 0, key=score
+            )
+            for score, column in zip(SCORES, score_cols)
+        }
+
+        garage_col, basement_col = st.columns(2)
+        garage = garage_col.selectbox(
+            'Garage', ['All', 'Yes', 'No', 'Not recorded'], key='garage'
+        )
+        basement_values = (
+            data['basement'].astype('string').str.strip().str.replace('_', ' ', regex=False)
+        )
+        basement_options = sorted(
+            {value.title() for value in basement_values.dropna().unique()}
+        )
+        basement = basement_col.selectbox(
+            'Basement',
+            ['All', *basement_options, 'Not recorded'],
+            key='basement',
+        )
+        search_term = st.text_input(
+            'Search address or home details',
+            key='transaction_search',
+            placeholder='Address, House Style, Exterior, Extra utilities, foundation, heat, material: separate with commas',
+            help='Separate searches with commas; a sale matches any term in these fields. Filters the entire dashboard.',
+        )
+
+        mask = data.price.ge(minimum)
+        if maximum:
+            mask &= data.price.le(maximum)
+        if cls != 'All':
+            mask &= data.property_class.eq(cls)
+        for col, value in [('bedrooms', bed), ('bathrooms', bath)]:
+            if value != 'All':
+                n = int(value.rstrip('+'))
+                mask &= data[col].ge(n) if value.endswith('+') else np.floor(data[col]).eq(n) if col == 'bathrooms' else data[col].eq(n)
+        for col, value in limits.items():
+            if value:
+                mask &= data[col].ge(value)
+        if garage == 'Yes':
+            mask &= data['garage'].eq(1)
+        elif garage == 'No':
+            mask &= data['garage'].eq(0)
+        elif garage == 'Not recorded':
+            mask &= data['garage'].isna()
+        if basement == 'Not recorded':
+            mask &= basement_values.isna()
+        elif basement != 'All':
+            mask &= basement_values.str.casefold().eq(basement.casefold()).fillna(False)
+        base = filter_searchable_sales(data[mask], search_term)
+        filtered = base if nb == 'All' else base[base.neighbourhood.eq(nb)]
+
+        pinned_sale = st.session_state.get('pinned_sale')
+        if pinned_sale:
+            with st.expander(
+                'Selected map sale details',
+                key='selected_map_sale_details_open',
+                on_change='rerun',
+            ):
+                sale_id = pinned_sale.get('id')
+                if sale_id not in data.index:
+                    st.error('The selected sale is no longer available.')
+                else:
+                    selected_sale = data.loc[[sale_id]].copy()
+                    selected_sale['price_ratio'] = (
+                        selected_sale['price'] / selected_sale['typical_price']
+                    )
+                    st.dataframe(
+                        selected_sale,
+                        hide_index=True,
+                        key='selected_map_sale_details_table',
+                        column_config={
+                            'close_date': st.column_config.DateColumn('Close date'),
+                            'price': st.column_config.NumberColumn(
+                                'Sale price', format='dollar'
+                            ),
+                            'typical_price': st.column_config.NumberColumn(
+                                'Typical price', format='dollar'
+                            ),
+                            'price_ratio': st.column_config.NumberColumn(
+                                'Price vs typical', format='%.2fx'
+                            ),
+                        },
+                    )
+                st.button('Clear selected sale', on_click=clear_pinned_sale)
+
+        with st.expander(
+            'Filtered transactions',
+            key='filtered_transactions_open',
+            on_change='rerun',
+        ):
+            st.caption(
+                f'{len(filtered):,} transactions match the current filters. '
+                'The map may sample up to 1,200 points per view; this table includes all matching transactions.'
+            )
+            transaction_columns = [
+                'close_date', 'address', 'neighbourhood', 'property_class', 'price',
+                'bedrooms', 'bathrooms', 'living_area', 'lot_size', 'year_built',
+                'garage', 'house_style', 'basement', 'L_exteriorConstruction1',
+                'L_extras', 'L_flooringType', 'L_foundationType', 'L_heating',
+                'L_roofMaterial',
+            ]
+            transaction_labels = {
+                'close_date': 'Close date',
+                'address': 'Address',
+                'neighbourhood': 'Neighbourhood',
+                'property_class': 'Property class',
+                'price': 'Sale price',
+                'bedrooms': 'Bedrooms',
+                'bathrooms': 'Bathrooms',
+                'living_area': 'Living area (sq ft)',
+                'lot_size': 'Lot size',
+                'year_built': 'Year built',
+                'house_style': 'House style',
+                'L_exteriorConstruction1': 'Exterior',
+                'L_extras': 'Extras',
+                'L_flooringType': 'Floor',
+                'L_foundationType': 'Foundation',
+                'L_heating': 'Heat',
+                'L_roofMaterial': 'Material',
             }
-    mask = data.price.ge(minimum)
-    if maximum:
-        mask &= data.price.le(maximum)
-    if cls != 'All':
-        mask &= data.property_class.eq(cls)
-    for col, value in [('bedrooms', bed), ('bathrooms', bath)]:
-        if value != 'All':
-            n = int(value.rstrip('+'))
-            mask &= data[col].ge(n) if value.endswith('+') else np.floor(data[col]).eq(n) if col == 'bathrooms' else data[col].eq(n)
-    for col, value in limits.items():
-        if value:
-            mask &= data[col].ge(value)
-    base = data[mask]
-    return base, base if nb == 'All' else base[base.neighbourhood.eq(nb)], nb
+            available_columns = [column for column in transaction_columns if column in filtered]
+            transactions = filtered.loc[:, available_columns].rename(columns=transaction_labels)
+            st.caption(
+                f'Showing {len(transactions):,} matching transactions. Click a column heading to sort.'
+            )
+            st.dataframe(
+                transactions,
+                hide_index=True,
+                column_config={
+                    'Close date': st.column_config.DateColumn('Close date'),
+                    'Sale price': st.column_config.NumberColumn('Sale price', format='dollar'),
+                    'Living area (sq ft)': st.column_config.NumberColumn(format='localized'),
+                    'Lot size': st.column_config.NumberColumn(format='localized'),
+                },
+                key='filtered_transactions',
+            )
+
+        with st.expander(
+            'Unusual transactions',
+            key='unusual_transactions_open',
+            on_change='rerun',
+        ):
+            st.caption(
+                'Compared with the full dataset median for the same neighbourhood and class '
+                '(at least 10 sales). Select a row to focus and highlight it on the map; '
+                'deselect the row or click the highlighted marker again to clear it.'
+            )
+            unusual_rows = outliers(filtered)
+            st.session_state['_unusual_transaction_ids'] = [
+                int(sale_id) for sale_id in unusual_rows.index
+            ]
+            st.dataframe(
+                unusual_rows,
+                hide_index=True,
+                key='unusual_transactions',
+                on_select='rerun',
+                selection_mode='single-row',
+                column_config={
+                    'price': st.column_config.NumberColumn('Sale price', format='dollar'),
+                    'typical_price': st.column_config.NumberColumn('Typical price', format='dollar'),
+                    'price_ratio': st.column_config.NumberColumn('Price vs typical', format='%.2fx'),
+                },
+            )
+    return base, filtered, nb
 
 
 def kpis(data):
@@ -231,8 +445,21 @@ def map_plot_data(data, geo, mode, selected, view):
             if total > DISPLAY_POINT_LIMIT else frame
         )
         points = [
-            [float(row.latitude), float(row.longitude), float(row.price),
-             str(row.address), str(row.neighbourhood)]
+            [
+                float(row.latitude),
+                float(row.longitude),
+                float(row.price),
+                str(row.address),
+                str(row.neighbourhood),
+                int(row.Index),
+                serializable_sale_value(row.close_date),
+                serializable_sale_value(row.property_class),
+                serializable_sale_value(row.bedrooms),
+                serializable_sale_value(row.bathrooms),
+                serializable_sale_value(row.living_area),
+                serializable_sale_value(row.lot_size),
+                serializable_sale_value(row.year_built),
+            ]
             for row in visible.itertuples()
         ]
     else:
@@ -377,16 +604,76 @@ def chart(fig, key, selectable=False):
 
 def apply_map_selection(data):
     selection = st.session_state.get('interactive_map')
-    if not isinstance(selection, dict) or selection.get('event') != 'select_neighbourhood':
+    if not isinstance(selection, dict):
         return
     event_id = selection.get('eventId')
-    neighbourhood = selection.get('neighbourhood')
     if not event_id or event_id == st.session_state.get('_last_map_selection'):
         return
-    if neighbourhood in set(data.neighbourhood.dropna().unique()):
-        current = st.session_state.get('nb', 'All')
-        st.session_state['nb'] = 'All' if current == neighbourhood else neighbourhood
+    event = selection.get('event')
+    if event == 'select_neighbourhood':
+        neighbourhood = selection.get('neighbourhood')
+        if neighbourhood in set(data.neighbourhood.dropna().unique()):
+            current = st.session_state.get('nb', 'All')
+            st.session_state['nb'] = 'All' if current == neighbourhood else neighbourhood
+    elif event == 'select_sale':
+        sale = selection.get('sale')
+        if isinstance(sale, dict) and sale.get('id') in data.index:
+            current = st.session_state.get('pinned_sale')
+            st.session_state['pinned_sale'] = (
+                None if current and current.get('id') == sale.get('id') else sale
+            )
+        else:
+            return
+    else:
+        return
     st.session_state['_last_map_selection'] = event_id
+
+
+def focus_map_on_sale(row):
+    radius_lat = 0.02
+    radius_lon = 0.03
+    map_state = st.session_state.get('interactive_map') or {}
+    map_state = dict(map_state) if isinstance(map_state, dict) else {}
+    map_state['view'] = {
+        'bounds': {
+            'south': float(row.latitude) - radius_lat,
+            'north': float(row.latitude) + radius_lat,
+            'west': float(row.longitude) - radius_lon,
+            'east': float(row.longitude) + radius_lon,
+        }
+    }
+    st.session_state['interactive_map'] = map_state
+
+
+def apply_unusual_transaction_selection(data):
+    state = st.session_state.get('unusual_transactions')
+    if not isinstance(state, dict):
+        return
+    selection = state.get('selection', {})
+    rows = selection.get('rows', []) if isinstance(selection, dict) else []
+    row_ids = st.session_state.get('_unusual_transaction_ids', [])
+    if not rows:
+        previous_sale_id = st.session_state.pop('_last_unusual_transaction_id', None)
+        if previous_sale_id is not None:
+            pinned_sale = st.session_state.get('pinned_sale')
+            if pinned_sale and pinned_sale.get('id') == previous_sale_id:
+                st.session_state['pinned_sale'] = None
+            if st.session_state.get('_map_focus_sale_id') == previous_sale_id:
+                st.session_state['_map_focus_sale_id'] = None
+        return
+    if rows[0] >= len(row_ids):
+        return
+    sale_id = row_ids[rows[0]]
+    if sale_id == st.session_state.get('_last_unusual_transaction_id'):
+        return
+    if sale_id not in data.index:
+        return
+    st.session_state['_last_unusual_transaction_id'] = sale_id
+    st.session_state['_map_focus_sale_id'] = sale_id
+    st.session_state['_incremental_map_selection'] = True
+    sale = data.loc[sale_id]
+    st.session_state['pinned_sale'] = sale_details_record(sale_id, sale)
+    focus_map_on_sale(sale)
 
 
 def main():
@@ -394,6 +681,7 @@ def main():
     st.markdown(DASHBOARD_CSS, unsafe_allow_html=True)
     data,geo = load_data()
     apply_map_selection(data)
+    apply_unusual_transaction_selection(data)
     st.title('Edmonton Housing Sales')
     st.caption(f'{len(data):,} sales closed Dec 2025 to Sep 2026. No July 2026 sales appear in the data. Two earlier sales are excluded.')
     base,filtered,selected = filters(data)
@@ -406,22 +694,59 @@ def main():
             ['Neighbourhood median price', 'Individual sales'],
             horizontal=True,
             label_visibility='collapsed',
+            key='map_mode',
         )
         st.caption(
-            'Use Pan to move around, or Select to hover and click a neighbourhood. Scroll to zoom. '
-            f'Individual sales show up to {DISPLAY_POINT_LIMIT:,} points per view.'
+            'Use Pan to move around, or Select to inspect and pin sale markers; clicking a neighbourhood filters it. '
+            'Scroll to zoom. In Individual sales mode, up to '
+            f'{DISPLAY_POINT_LIMIT:,} points are shown per view.'
         )
         map_state = st.session_state.get('interactive_map') or {}
-        map_data = map_plot_data(base, geo, mode, selected, map_state.get('view'))
+        map_view = map_state.get('view')
+        incremental_selection = st.session_state.pop(
+            '_incremental_map_selection', False
+        )
+        previous_payload = st.session_state.get('_map_payload_state')
+        previous_index = (
+            previous_payload.get('index')
+            if isinstance(previous_payload, dict) else None
+        )
+        same_data = isinstance(previous_index, pd.Index) and previous_index.equals(base.index)
+        view_signature = map_view if mode == 'Individual sales' else None
+        payload_changed = (
+            not same_data
+            or previous_payload.get('mode') != mode
+            or previous_payload.get('view') != view_signature
+        ) if isinstance(previous_payload, dict) else True
+        cached_map_data = st.session_state.get('_map_data_cache')
+        update_map_data = (
+            cached_map_data is None
+            or not same_data
+            or (payload_changed and not incremental_selection)
+        )
+        if update_map_data:
+            map_data = map_plot_data(base, geo, mode, selected, map_view)
+            st.session_state['_map_data_cache'] = map_data
+        else:
+            map_data = cached_map_data
+        st.session_state['_map_payload_state'] = {
+            'mode': mode,
+            'index': base.index.copy(),
+            'view': view_signature,
+        }
+        pinned_sale = st.session_state.get('pinned_sale')
         INTERACTIVE_CHART(
             kind='map',
             mode=mode,
-            neighbourhoods=map_data['neighbourhoods'],
-            points=map_data['points'],
+            neighbourhoods=map_data['neighbourhoods'] if update_map_data else None,
+            points=map_data['points'] if update_map_data else None,
             total=map_data['total'],
             fullBounds=map_data['full_bounds'],
-            view=map_data['view'],
-            selected=map_data['selected'],
+            view=map_view,
+            selected=selected,
+            pinnedSale=pinned_sale,
+            focusSaleId=st.session_state.get('_map_focus_sale_id'),
+            pointLimit=DISPLAY_POINT_LIMIT,
             medianRange=map_data['median_range'],
             salesRange=map_data['sales_range'],
             colorScale=map_data['color_scale'],
@@ -495,10 +820,5 @@ def main():
             st.subheader('Median price by accessibility score')
             st.caption('Walk, transit and bike score bands with at least 5 sales.')
             chart(accessibility(filtered),'accessibility')
-    with st.container(border=True):
-        st.subheader('Unusual transactions')
-        st.caption('Compared with the full dataset median for the same neighbourhood and class (at least 10 sales).')
-        st.dataframe(outliers(filtered),hide_index=True,column_config={'price':st.column_config.NumberColumn('Sale price',format='dollar'),'typical_price':st.column_config.NumberColumn('Typical price',format='dollar'),'price_ratio':st.column_config.NumberColumn('Price vs typical',format='%.2fx')})
-
 if __name__ == '__main__':
     main()

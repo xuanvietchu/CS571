@@ -13,6 +13,8 @@ const legendMax = document.getElementById("legend-max");
 const legendGradient = document.getElementById("legend-gradient");
 const tooltip = document.getElementById("tooltip");
 let props = {};
+let loadedPoints = [];
+let loadedNeighbourhoods = [];
 let theme = {};
 let width = 0;
 let height = 0;
@@ -22,6 +24,7 @@ let scatterView = null;
 let pointer = null;
 let mapInteraction = "pan";
 let hoveredNeighborhood = null;
+let hoveredSaleId = null;
 let previousMapMode = null;
 let featurePaths = [];
 let salesPoints = [];
@@ -162,6 +165,49 @@ function colorAt(value, limits) {
   return `rgb(${a.map((channel, i) => Math.round(channel + (b[i] - channel) * part)).join(",")})`;
 }
 
+function drawSaleMarker(sale, projection) {
+  const x = projection.mapX(sale[1]);
+  const y = projection.mapY(sale[0]);
+  if (x < -5 || x > width + 5 || y < -5 || y > height + 5) return;
+  const selected = sale[4] === props.selected;
+  const pinned = String(props.pinnedSale?.id) === String(sale[5]);
+  const hovered = String(hoveredSaleId) === String(sale[5]);
+  context.globalAlpha = hovered || pinned ? 1 : props.selected === "All" || selected ? 0.82 : 0.18;
+  context.fillStyle = colorAt(sale[2], props.salesRange);
+  context.beginPath();
+  context.arc(x, y, hovered || pinned ? 5 : selected ? 3.2 : 2.5, 0, Math.PI * 2);
+  context.fill();
+  if (hovered || pinned) {
+    context.lineWidth = 1.5;
+    context.strokeStyle = theme.primaryColor;
+    context.stroke();
+  }
+  salesPoints.push({ x, y, sale });
+}
+
+function pinnedSalePoint(sale) {
+  if (
+    !sale
+    || !Number.isFinite(sale.latitude)
+    || !Number.isFinite(sale.longitude)
+  ) return null;
+  return [
+    sale.latitude,
+    sale.longitude,
+    sale.price,
+    sale.address,
+    sale.neighbourhood,
+    sale.id,
+    sale.close_date,
+    sale.property_class,
+    sale.bedrooms,
+    sale.bathrooms,
+    sale.living_area,
+    sale.lot_size,
+    sale.year_built,
+  ];
+}
+
 function drawMap() {
   const projection = mapProjection();
   context.clearRect(0, 0, width, height);
@@ -203,21 +249,19 @@ function drawMap() {
   }
 
   salesPoints = [];
-  if (props.mode === "Individual sales") {
-    for (const sale of props.points || []) {
-      const x = projection.mapX(sale[1]);
-      const y = projection.mapY(sale[0]);
-      if (x < -5 || x > width + 5 || y < -5 || y > height + 5) continue;
-      const selected = sale[4] === props.selected;
-      context.globalAlpha = props.selected === "All" || selected ? 0.82 : 0.18;
-      context.fillStyle = colorAt(sale[2], props.salesRange);
-      context.beginPath();
-      context.arc(x, y, selected ? 3.2 : 2.5, 0, Math.PI * 2);
-      context.fill();
-      salesPoints.push({ x, y, sale });
-    }
-    context.globalAlpha = 1;
+  const points = props.mode === "Individual sales" ? props.points || [] : [];
+  const pinnedPoint = pinnedSalePoint(props.pinnedSale);
+  const pinnedIsLoaded = pinnedPoint
+    && points.some((sale) => String(sale[5]) === String(pinnedPoint[5]));
+  const pointLimit = props.pointLimit || points.length;
+  const pointsToDraw = pinnedPoint && !pinnedIsLoaded && points.length >= pointLimit
+    ? points.slice(0, Math.max(0, pointLimit - 1))
+    : points;
+  for (const sale of pointsToDraw) drawSaleMarker(sale, projection);
+  if (pinnedPoint && !pinnedIsLoaded) {
+    drawSaleMarker(pinnedPoint, projection);
   }
+  context.globalAlpha = 1;
 }
 
 function niceStep(range) {
@@ -299,9 +343,9 @@ function draw() {
   if (props.kind === "map") drawMap();
   else drawScatter();
   const total = props.total ?? 0;
-  const shown = props.points?.length ?? 0;
+  const shown = props.kind === "map" ? salesPoints.length : props.points?.length ?? 0;
   const pointsLabel = props.kind === "map" && props.mode !== "Individual sales"
-    ? ""
+    ? (props.pinnedSale ? "1 selected sale" : "")
     : `Showing ${shown.toLocaleString()} of ${total.toLocaleString()} sales in this view`;
   status.textContent = pointsLabel;
   if (props.kind === "map") {
@@ -416,7 +460,16 @@ function featureAt(x, y) {
 }
 
 function salePointAt(x, y) {
-  return salesPoints.find((item) => Math.hypot(item.x - x, item.y - y) <= 8);
+  let closest = null;
+  let closestDistance = 8;
+  for (const point of salesPoints) {
+    const distance = Math.hypot(point.x - x, point.y - y);
+    if (distance <= closestDistance) {
+      closest = point;
+      closestDistance = distance;
+    }
+  }
+  return closest;
 }
 
 function hitNeighborhood(x, y) {
@@ -426,16 +479,37 @@ function hitNeighborhood(x, y) {
 
 function setMapInteraction(mode) {
   mapInteraction = mode;
-  if (mode !== "select") hoveredNeighborhood = null;
+  if (mode !== "select") {
+    hoveredNeighborhood = null;
+    hoveredSaleId = null;
+  }
   panModeButton.setAttribute("aria-pressed", String(mode === "pan"));
   selectModeButton.setAttribute("aria-pressed", String(mode === "select"));
   canvas.classList.toggle("select-mode", mode === "select");
   canvas.classList.remove("has-feature");
+  canvas.classList.remove("has-sale");
   if (props.kind === "map") draw();
   showTooltip("", {});
 }
 
 function updateMapHover(x, y, event) {
+  const point = props.mode === "Individual sales" || props.pinnedSale
+    ? salePointAt(x, y)
+    : null;
+  if (point) {
+    hoveredNeighborhood = null;
+    const saleId = point.sale[5];
+    if (hoveredSaleId !== saleId) {
+      hoveredSaleId = saleId;
+      drawMap();
+    }
+    canvas.classList.remove("has-feature");
+    canvas.classList.add("has-sale");
+    showSaleTooltip(point.sale, event);
+    return;
+  }
+
+  hoveredSaleId = null;
   const feature = featureAt(x, y);
   const neighbourhood = feature?.name || null;
   if (hoveredNeighborhood !== neighbourhood) {
@@ -443,6 +517,7 @@ function updateMapHover(x, y, event) {
     drawMap();
   }
   canvas.classList.toggle("has-feature", Boolean(neighbourhood));
+  canvas.classList.remove("has-sale");
   if (!feature) {
     showTooltip("", event);
     return;
@@ -455,13 +530,80 @@ function updateMapHover(x, y, event) {
   showTooltip(message, event);
 }
 
+function tooltipElement(className, text) {
+  const element = document.createElement("div");
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+function showSaleTooltip(sale, event) {
+  tooltip.classList.add("sale-tooltip");
+  tooltip.replaceChildren();
+
+  const header = document.createElement("div");
+  header.className = "sale-tooltip-header";
+  header.append(
+    tooltipElement("sale-tooltip-address", sale[3] || "Address not recorded"),
+    tooltipElement("sale-tooltip-neighbourhood", sale[4] || "Neighbourhood not recorded"),
+    tooltipElement("sale-tooltip-price", `$${Math.round(sale[2]).toLocaleString()}`),
+  );
+  const details = [
+    ["Close date", sale[6]],
+    ["Property class", sale[7]],
+    ["Bedrooms", sale[8]],
+    ["Bathrooms", sale[9]],
+    ["Living area", sale[10] === null ? null : `${Number(sale[10]).toLocaleString()} sq ft`],
+    ["Lot size", sale[11] === null ? null : Number(sale[11]).toLocaleString()],
+    ["Year built", sale[12]],
+  ];
+  const grid = document.createElement("div");
+  grid.className = "sale-tooltip-meta";
+  for (const [label, value] of details) {
+    if (value === null || value === undefined || value === "") continue;
+    const item = document.createElement("div");
+    item.className = "sale-tooltip-meta-item";
+    item.append(
+      tooltipElement("sale-tooltip-meta-label", label),
+      tooltipElement("sale-tooltip-meta-value", String(value)),
+    );
+    grid.append(item);
+  }
+  tooltip.append(header, grid);
+  tooltip.style.display = "block";
+  positionTooltip(event);
+}
+
+function saleDetails(sale) {
+  return {
+    id: sale[5],
+    latitude: sale[0],
+    longitude: sale[1],
+    close_date: sale[6],
+    address: sale[3],
+    neighbourhood: sale[4],
+    price: sale[2],
+    property_class: sale[7],
+    bedrooms: sale[8],
+    bathrooms: sale[9],
+    living_area: sale[10],
+    lot_size: sale[11],
+    year_built: sale[12],
+  };
+}
+
 function showTooltip(text, event) {
+  tooltip.classList.remove("sale-tooltip");
   if (!text) {
     tooltip.style.display = "none";
     return;
   }
   tooltip.textContent = text;
   tooltip.style.display = "block";
+  positionTooltip(event);
+}
+
+function positionTooltip(event) {
   tooltip.style.left = `${Math.min(event.clientX + 12, window.innerWidth - 300)}px`;
   tooltip.style.top = `${Math.min(event.clientY + 12, window.innerHeight - 80)}px`;
 }
@@ -555,6 +697,13 @@ canvas.addEventListener("pointerup", (event) => {
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
     updateMapHover(x, y, event);
+    const point = props.mode === "Individual sales" || props.pinnedSale
+      ? salePointAt(x, y)
+      : null;
+    if (point) {
+      sendEvent("select_sale", { sale: saleDetails(point.sale) });
+      return;
+    }
     const neighbourhood = hitNeighborhood(x, y);
     if (neighbourhood) sendEvent("select_neighbourhood", { neighbourhood });
   }
@@ -571,7 +720,9 @@ canvas.addEventListener("lostpointercapture", () => canvas.classList.remove("dra
 canvas.addEventListener("pointerleave", () => {
   if (!pointer) {
     hoveredNeighborhood = null;
+    hoveredSaleId = null;
     canvas.classList.remove("has-feature");
+    canvas.classList.remove("has-sale");
     if (mapInteraction === "select") drawMap();
     showTooltip("", {});
   }
@@ -596,12 +747,26 @@ Streamlit.events.addEventListener(Streamlit.RENDER_EVENT, (event) => {
     mapView = null;
     scatterView = null;
     previousMapMode = null;
+    loadedPoints = [];
+    loadedNeighbourhoods = [];
   }
-  props = nextProps;
+  const previousFocusSaleId = props.focusSaleId;
+  if (Array.isArray(nextProps.points)) loadedPoints = nextProps.points;
+  if (Array.isArray(nextProps.neighbourhoods)) {
+    loadedNeighbourhoods = nextProps.neighbourhoods;
+  }
+  props = {
+    ...nextProps,
+    points: loadedPoints,
+    neighbourhoods: loadedNeighbourhoods,
+  };
   setTheme(event.detail.theme);
   if (props.kind === "map") {
     const modeChanged = previousMapMode !== null && previousMapMode !== props.mode;
-    if (!mapView) {
+    const focusChanged = previousFocusSaleId !== props.focusSaleId;
+    if (focusChanged && props.focusSaleId !== null && props.view?.bounds) {
+      mapView = mapViewFromBounds(props.view.bounds);
+    } else if (!mapView) {
       mapView = props.view?.bounds ? mapViewFromBounds(props.view.bounds) : mapDefaults();
     }
     previousMapMode = props.mode;
