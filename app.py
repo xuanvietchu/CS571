@@ -554,7 +554,10 @@ def scatter_data(data, variable, view):
         if len(visible) > DISPLAY_POINT_LIMIT else visible
     )
     points = [
-        [float(getattr(row, variable)), float(row.price), str(row.address), str(row.neighbourhood)]
+        {
+            'x': float(getattr(row, variable)),
+            'sale': sale_details_record(int(row.Index), row),
+        }
         for row in displayed.itertuples()
     ]
     return {
@@ -645,6 +648,33 @@ def focus_map_on_sale(row):
     st.session_state['interactive_map'] = map_state
 
 
+def apply_scatter_selection(data, variable):
+    if not variable:
+        return
+    state = st.session_state.get(f'interactive_scatter_{variable}')
+    if not isinstance(state, dict) or state.get('event') != 'select_sale':
+        return
+    event_id = state.get('eventId')
+    if not event_id or event_id == st.session_state.get('_last_scatter_selection_event'):
+        return
+    sale = state.get('sale')
+    sale_id = sale.get('id') if isinstance(sale, dict) else None
+    if sale_id not in data.index:
+        return
+
+    current = st.session_state.get('pinned_sale')
+    if current and current.get('id') == sale_id:
+        st.session_state['pinned_sale'] = None
+        st.session_state['_map_focus_sale_id'] = None
+    else:
+        selected_sale = data.loc[sale_id]
+        st.session_state['pinned_sale'] = sale_details_record(sale_id, selected_sale)
+        st.session_state['_map_focus_sale_id'] = sale_id
+        st.session_state['_incremental_map_selection'] = True
+        focus_map_on_sale(selected_sale)
+    st.session_state['_last_scatter_selection_event'] = event_id
+
+
 def apply_unusual_transaction_selection(data):
     state = st.session_state.get('unusual_transactions')
     if not isinstance(state, dict):
@@ -681,6 +711,7 @@ def main():
     st.markdown(DASHBOARD_CSS, unsafe_allow_html=True)
     data,geo = load_data()
     apply_map_selection(data)
+    apply_scatter_selection(data, st.session_state.get('scatter_variable'))
     apply_unusual_transaction_selection(data)
     st.title('Edmonton Housing Sales')
     st.caption(f'{len(data):,} sales closed Dec 2025 to Sep 2026. No July 2026 sales appear in the data. Two earlier sales are excluded.')
@@ -794,6 +825,7 @@ def main():
                 'Characteristic',
                 ['living_area','lot_size','year_built','bedrooms','bathrooms',*SCORES],
                 format_func=LABELS.get,
+                key='scatter_variable',
             )
             scatter_key = f'interactive_scatter_{variable}'
             scatter_state = st.session_state.get(scatter_key) or {}
@@ -801,8 +833,15 @@ def main():
             rho = chart_data['rho']
             st.caption(
                 f"Spearman correlation: {rho:.2f}; {chart_data['valid_count']:,} positive "
-                f"recorded values. Up to {DISPLAY_POINT_LIMIT:,} sales are shown in the visible area."
+                f"recorded values. Up to {DISPLAY_POINT_LIMIT:,} sales are shown in the visible area. "
+                'Use the Pan/Select controls; hover for property details and select a point to pin it on the map.'
             )
+            pinned_sale = st.session_state.get('pinned_sale')
+            pinned_sale_value = None
+            if pinned_sale and pinned_sale.get('id') in data.index:
+                pinned_sale_value = serializable_sale_value(
+                    data.loc[pinned_sale['id'], variable]
+                )
             INTERACTIVE_CHART(
                 kind='scatter',
                 variable=variable,
@@ -811,6 +850,9 @@ def main():
                 total=chart_data['total'],
                 fullBounds=chart_data['full_bounds'],
                 view=chart_data['view'],
+                pinnedSale=pinned_sale,
+                pinnedSaleValue=pinned_sale_value,
+                pointLimit=DISPLAY_POINT_LIMIT,
                 height=390,
                 key=scatter_key,
                 default=None,

@@ -13536,7 +13536,7 @@ return true;`);
   var mapView = null;
   var scatterView = null;
   var pointer = null;
-  var mapInteraction = "pan";
+  var interactionMode = "pan";
   var hoveredNeighborhood = null;
   var hoveredSaleId = null;
   var previousMapMode = null;
@@ -13639,9 +13639,26 @@ return true;`);
     const range = scatterView || scatterDefaults();
     const px = (value) => margins.left + (value - range.xMin) / (range.xMax - range.xMin) * plotWidth;
     const py = (value) => margins.top + (1 - (value - range.yMin) / (range.yMax - range.yMin)) * plotHeight;
-    const xValue = (x) => range.xMin + (x - margins.left) / plotWidth * (range.xMax - range.xMin);
+    const xValue2 = (x) => range.xMin + (x - margins.left) / plotWidth * (range.xMax - range.xMin);
     const yValue = (y) => range.yMax - (y - margins.top) / plotHeight * (range.yMax - range.yMin);
-    return { margins, plotWidth, plotHeight, range, px, py, xValue, yValue };
+    return { margins, plotWidth, plotHeight, range, px, py, xValue: xValue2, yValue };
+  }
+  function scatterSale(record) {
+    return [
+      record.latitude,
+      record.longitude,
+      record.price,
+      record.address,
+      record.neighbourhood,
+      record.id,
+      record.close_date,
+      record.property_class,
+      record.bedrooms,
+      record.bathrooms,
+      record.living_area,
+      record.lot_size,
+      record.year_built
+    ];
   }
   function hexRgb(hex) {
     const value = hex.replace("#", "");
@@ -13681,7 +13698,7 @@ return true;`);
       context.strokeStyle = theme.primaryColor;
       context.stroke();
     }
-    salesPoints.push({ x, y, sale });
+    salesPoints.push({ x, y, sale, axisValue: xValue });
   }
   function pinnedSalePoint(sale) {
     if (!sale || !Number.isFinite(sale.latitude) || !Number.isFinite(sale.longitude)) return null;
@@ -13719,7 +13736,7 @@ return true;`);
         path.closePath();
       }
       const selected = feature.name === props.selected;
-      const hovered = mapInteraction === "select" && feature.name === hoveredNeighborhood;
+      const hovered = interactionMode === "select" && feature.name === hoveredNeighborhood;
       const dimmed = props.selected !== "All" && !selected;
       const hasMedian = Number.isFinite(feature.median);
       context.globalAlpha = dimmed ? 0.3 : 1;
@@ -13761,25 +13778,33 @@ return true;`);
     context.fillRect(0, 0, width, height);
     const transform = scatterTransform();
     const { range, margins, px, py } = transform;
-    const xStep = niceStep(range.xMax - range.xMin);
+    const xRange = range.xMax - range.xMin;
+    const defaultXStep = niceStep(xRange);
+    const xStep = props.variable === "lot_size" ? Math.min(defaultXStep, 100) : props.variable === "year_built" ? Math.min(defaultXStep, 10) : defaultXStep;
     const yStep = niceStep(range.yMax - range.yMin);
     context.font = `11px ${theme.font || "sans-serif"}`;
     context.lineWidth = 1;
     context.strokeStyle = theme.borderColor;
     context.fillStyle = theme.textColor;
     context.globalAlpha = 0.75;
+    context.textAlign = "left";
     context.beginPath();
     for (let value = Math.ceil(range.xMin / xStep) * xStep; value <= range.xMax; value += xStep) {
       const x = px(value);
       context.moveTo(x, margins.top);
       context.lineTo(x, height - margins.bottom);
-      context.fillText(formatAxis(value), x - 15, height - margins.bottom + 18);
+      context.fillText(
+        formatAxis(value, false, props.variable, xStep),
+        x - 15,
+        height - margins.bottom + 18
+      );
     }
+    context.textAlign = "right";
     for (let value = Math.ceil(range.yMin / yStep) * yStep; value <= range.yMax; value += yStep) {
       const y = py(value);
       context.moveTo(margins.left, y);
       context.lineTo(width - margins.right, y);
-      context.fillText(formatAxis(value, true), 4, y + 4);
+      context.fillText(formatAxis(value, true), margins.left - 8, y + 4);
     }
     context.stroke();
     context.globalAlpha = 1;
@@ -13788,17 +13813,38 @@ return true;`);
     context.rect(margins.left, margins.top, transform.plotWidth, transform.plotHeight);
     context.clip();
     context.fillStyle = theme.primaryColor;
-    context.globalAlpha = 0.58;
     salesPoints = [];
-    for (const point of props.points || []) {
-      const x = px(point[0]);
-      const y = py(point[1]);
-      if (x < margins.left || x > width - margins.right || y < margins.top || y > height - margins.bottom) continue;
+    const drawPoint = (xValue2, sale) => {
+      const x = px(xValue2);
+      const y = py(sale[2]);
+      if (x < margins.left || x > width - margins.right || y < margins.top || y > height - margins.bottom) return;
+      const hovered = String(hoveredSaleId) === String(sale[5]);
+      const pinned = String(props.pinnedSale?.id) === String(sale[5]);
+      context.globalAlpha = hovered || pinned ? 1 : 0.58;
       context.beginPath();
-      context.arc(x, y, 2.7, 0, Math.PI * 2);
+      context.arc(x, y, hovered || pinned ? 5 : 2.7, 0, Math.PI * 2);
       context.fill();
-      salesPoints.push({ x, y, sale: point });
+      if (hovered || pinned) {
+        context.lineWidth = 1.5;
+        context.strokeStyle = theme.textColor;
+        context.stroke();
+      }
+      salesPoints.push({ x, y, sale });
+    };
+    const points = props.points || [];
+    const pinnedValue = props.pinnedSaleValue;
+    const pinnedId = props.pinnedSale?.id;
+    const pinnedIsLoaded = points.some(
+      (point) => String(point.sale?.id) === String(pinnedId)
+    );
+    const pinnedInView = props.pinnedSale && Number.isFinite(pinnedValue) && Number.isFinite(props.pinnedSale.price) && pinnedValue >= range.xMin && pinnedValue <= range.xMax && props.pinnedSale.price >= range.yMin && props.pinnedSale.price <= range.yMax;
+    const showPinnedSale = pinnedInView && !pinnedIsLoaded;
+    const pointLimit = props.pointLimit || points.length;
+    const pointsToDraw = showPinnedSale && points.length >= pointLimit ? points.slice(0, Math.max(0, pointLimit - 1)) : points;
+    for (const point of pointsToDraw) {
+      drawPoint(point.x, scatterSale(point.sale));
     }
+    if (showPinnedSale) drawPoint(pinnedValue, scatterSale(props.pinnedSale));
     context.restore();
     context.globalAlpha = 1;
     context.fillStyle = theme.textColor;
@@ -13806,16 +13852,23 @@ return true;`);
     context.textAlign = "center";
     context.fillText(props.xLabel || "", margins.left + transform.plotWidth / 2, height - 7);
     context.save();
-    context.translate(14, margins.top + transform.plotHeight / 2);
+    context.translate(8, margins.top + transform.plotHeight / 2);
     context.rotate(-Math.PI / 2);
     context.fillText("Sale price", 0, 0);
     context.restore();
     context.textAlign = "left";
   }
-  function formatAxis(value, currency = false) {
+  function formatAxis(value, currency = false, variable = null, step = null) {
     const prefix = currency ? "$" : "";
+    if (variable === "year_built") return `${Math.round(value)}`;
     if (Math.abs(value) >= 1e6) return `${prefix}${(value / 1e6).toFixed(value % 1e6 ? 1 : 0)}M`;
-    if (Math.abs(value) >= 1e3) return `${prefix}${Math.round(value / 1e3)}K`;
+    if (Math.abs(value) >= 1e3) {
+      if (variable === "lot_size" && step < 100) {
+        return `${prefix}${Math.round(value).toLocaleString()}`;
+      }
+      const thousands = variable === "lot_size" ? (value / 1e3).toFixed(1).replace(/\.0$/, "") : Math.round(value / 1e3);
+      return `${prefix}${thousands}K`;
+    }
     return `${prefix}${Math.round(value)}`;
   }
   function draw() {
@@ -13939,18 +13992,16 @@ return true;`);
     const feature = featureAt(x, y);
     return feature?.name || null;
   }
-  function setMapInteraction(mode) {
-    mapInteraction = mode;
-    if (mode !== "select") {
-      hoveredNeighborhood = null;
-      hoveredSaleId = null;
-    }
+  function setInteractionMode(mode) {
+    interactionMode = mode;
+    hoveredNeighborhood = null;
+    hoveredSaleId = null;
     panModeButton.setAttribute("aria-pressed", String(mode === "pan"));
     selectModeButton.setAttribute("aria-pressed", String(mode === "select"));
     canvas.classList.toggle("select-mode", mode === "select");
     canvas.classList.remove("has-feature");
     canvas.classList.remove("has-sale");
-    if (props.kind === "map") draw();
+    if (props.kind) draw();
     showTooltip("", {});
   }
   function updateMapHover(x, y, event) {
@@ -13989,13 +14040,29 @@ Median: $${Math.round(feature.median).toLocaleString()}`;
 Sales: ${feature.sales.toLocaleString()}`;
     showTooltip(message, event);
   }
+  function updateScatterHover(x, y, event) {
+    const point = salePointAt(x, y);
+    const saleId = point?.sale[5] ?? null;
+    if (hoveredSaleId !== saleId) {
+      hoveredSaleId = saleId;
+      drawScatter();
+    }
+    canvas.classList.toggle("has-sale", Boolean(point));
+    if (point) {
+      showSaleTooltip(
+        point.sale,
+        event,
+        [props.xLabel || "Characteristic", Number(point.axisValue).toLocaleString()]
+      );
+    } else showTooltip("", event);
+  }
   function tooltipElement(className, text) {
     const element = document.createElement("div");
     element.className = className;
     element.textContent = text;
     return element;
   }
-  function showSaleTooltip(sale, event) {
+  function showSaleTooltip(sale, event, extraDetail = null) {
     tooltip.classList.add("sale-tooltip");
     tooltip.replaceChildren();
     const header = document.createElement("div");
@@ -14014,6 +14081,9 @@ Sales: ${feature.sales.toLocaleString()}`;
       ["Lot size", sale[11] === null ? null : Number(sale[11]).toLocaleString()],
       ["Year built", sale[12]]
     ];
+    if (extraDetail && !details.some(([label]) => label.toLowerCase() === extraDetail[0].toLowerCase())) {
+      details.push(extraDetail);
+    }
     const grid = document.createElement("div");
     grid.className = "sale-tooltip-meta";
     for (const [label, value] of details) {
@@ -14058,25 +14128,32 @@ Sales: ${feature.sales.toLocaleString()}`;
     positionTooltip(event);
   }
   function positionTooltip(event) {
-    tooltip.style.left = `${Math.min(event.clientX + 12, window.innerWidth - 300)}px`;
-    tooltip.style.top = `${Math.min(event.clientY + 12, window.innerHeight - 80)}px`;
+    const margin = 8;
+    const offset = 12;
+    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+    const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+    const tooltipWidth = tooltip.offsetWidth;
+    const tooltipHeight = tooltip.offsetHeight;
+    let left = event.clientX + offset;
+    let top = event.clientY + offset;
+    if (left + tooltipWidth > viewportWidth - margin) {
+      left = event.clientX - tooltipWidth - offset;
+    }
+    if (top + tooltipHeight > viewportHeight - margin) {
+      top = event.clientY - tooltipHeight - offset;
+    }
+    left = Math.max(margin, Math.min(left, viewportWidth - tooltipWidth - margin));
+    top = Math.max(margin, Math.min(top, viewportHeight - tooltipHeight - margin));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
   }
   function showChartTooltip(x, y, event) {
     if (props.kind === "map") {
-      if (mapInteraction === "select") updateMapHover(x, y, event);
+      if (interactionMode === "select") updateMapHover(x, y, event);
       else showTooltip("", event);
       return;
     }
-    const point = salePointAt(x, y);
-    let message = "";
-    if (point) {
-      message = `${props.xLabel}: ${Number(point.sale[0]).toLocaleString()}
-Sale price: $${Math.round(point.sale[1]).toLocaleString()}`;
-      if (point.sale[2]) message += `
-${point.sale[2]}`;
-      if (point.sale[3]) message += ` \xB7 ${point.sale[3]}`;
-    }
-    showTooltip(message, event);
+    updateScatterHover(x, y, event);
   }
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
@@ -14091,7 +14168,7 @@ ${point.sale[2]}`;
   }, { passive: false });
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
-    const mode = props.kind === "map" && mapInteraction === "select" ? "select" : "pan";
+    const mode = interactionMode === "select" ? "select" : "pan";
     pointer = {
       x: event.clientX,
       y: event.clientY,
@@ -14106,11 +14183,11 @@ ${point.sale[2]}`;
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
-    if (props.kind === "map" && mapInteraction === "select") {
+    if (interactionMode === "select") {
       if (pointer && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 4) {
         pointer.moved = true;
       }
-      updateMapHover(x, y, event);
+      showChartTooltip(x, y, event);
       return;
     }
     if (pointer) {
@@ -14141,18 +14218,23 @@ ${point.sale[2]}`;
       if (activePointer.mode === "pan") reportViewportIfNeeded();
       return;
     }
-    if (props.kind === "map" && activePointer.mode === "select") {
+    if (activePointer.mode === "select") {
       const rect = canvas.getBoundingClientRect();
       const x = event.clientX - rect.left;
       const y = event.clientY - rect.top;
-      updateMapHover(x, y, event);
-      const point = props.mode === "Individual sales" || props.pinnedSale ? salePointAt(x, y) : null;
-      if (point) {
-        sendEvent("select_sale", { sale: saleDetails(point.sale) });
-        return;
+      if (props.kind === "map") {
+        updateMapHover(x, y, event);
+        const point = props.mode === "Individual sales" || props.pinnedSale ? salePointAt(x, y) : null;
+        if (point) {
+          sendEvent("select_sale", { sale: saleDetails(point.sale) });
+          return;
+        }
+        const neighbourhood = hitNeighborhood(x, y);
+        if (neighbourhood) sendEvent("select_neighbourhood", { neighbourhood });
+      } else {
+        const point = salePointAt(x, y);
+        if (point) sendEvent("select_sale", { sale: saleDetails(point.sale) });
       }
-      const neighbourhood = hitNeighborhood(x, y);
-      if (neighbourhood) sendEvent("select_neighbourhood", { neighbourhood });
     }
   });
   canvas.addEventListener("pointercancel", () => {
@@ -14169,12 +14251,13 @@ ${point.sale[2]}`;
       hoveredSaleId = null;
       canvas.classList.remove("has-feature");
       canvas.classList.remove("has-sale");
-      if (mapInteraction === "select") drawMap();
+      if (props.kind === "map" && interactionMode === "select") drawMap();
+      else if (props.kind === "scatter") drawScatter();
       showTooltip("", {});
     }
   });
-  panModeButton.addEventListener("click", () => setMapInteraction("pan"));
-  selectModeButton.addEventListener("click", () => setMapInteraction("select"));
+  panModeButton.addEventListener("click", () => setInteractionMode("pan"));
+  selectModeButton.addEventListener("click", () => setInteractionMode("select"));
   reset.addEventListener("click", () => {
     resetView();
     draw();
@@ -14214,16 +14297,24 @@ ${point.sale[2]}`;
       }
       previousMapMode = props.mode;
       canvas.style.height = `${props.height || 500}px`;
-      mapModes.hidden = false;
-      canvas.classList.toggle("select-mode", mapInteraction === "select");
       if (modeChanged && props.mode === "Individual sales") {
         scheduleViewportReport();
       }
     } else {
       scatterView = props.view || scatterView || scatterDefaults();
       canvas.style.height = `${props.height || 390}px`;
-      mapModes.hidden = true;
     }
+    mapModes.hidden = false;
+    canvas.classList.toggle("select-mode", interactionMode === "select");
+    panModeButton.setAttribute("aria-label", props.kind === "map" ? "Pan map" : "Pan scatterplot");
+    panModeButton.title = props.kind === "map" ? "Drag to pan the map" : "Drag to pan the scatterplot";
+    selectModeButton.setAttribute(
+      "aria-label",
+      props.kind === "map" ? "Select neighbourhood or sale" : "Select sale"
+    );
+    selectModeButton.title = props.kind === "map" ? "Hover and click a neighbourhood or sale" : "Hover for details, click a sale to select it";
+    panModeButton.setAttribute("aria-pressed", String(interactionMode === "pan"));
+    selectModeButton.setAttribute("aria-pressed", String(interactionMode === "select"));
     reset.hidden = props.kind === "map" && props.mode !== "Individual sales" && mapView?.zoom === 1;
     status.style.fontFamily = theme.font || fallbackTheme.font;
     Streamlit.setFrameHeight((props.height || 390) + 30);
