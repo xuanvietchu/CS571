@@ -200,7 +200,7 @@ function drawSaleMarker(sale, projection) {
     context.strokeStyle = theme.primaryColor;
     context.stroke();
   }
-  salesPoints.push({ x, y, sale, axisValue: xValue });
+  salesPoints.push({ x, y, sale });
 }
 
 function pinnedSalePoint(sale) {
@@ -352,7 +352,7 @@ function drawScatter() {
       context.strokeStyle = theme.textColor;
       context.stroke();
     }
-    salesPoints.push({ x, y, sale });
+    salesPoints.push({ x, y, sale, axisValue: xValue });
   };
   const points = props.points || [];
   const pinnedValue = props.pinnedSaleValue;

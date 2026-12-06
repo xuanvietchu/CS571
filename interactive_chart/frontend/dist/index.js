@@ -13639,9 +13639,9 @@ return true;`);
     const range = scatterView || scatterDefaults();
     const px = (value) => margins.left + (value - range.xMin) / (range.xMax - range.xMin) * plotWidth;
     const py = (value) => margins.top + (1 - (value - range.yMin) / (range.yMax - range.yMin)) * plotHeight;
-    const xValue2 = (x) => range.xMin + (x - margins.left) / plotWidth * (range.xMax - range.xMin);
+    const xValue = (x) => range.xMin + (x - margins.left) / plotWidth * (range.xMax - range.xMin);
     const yValue = (y) => range.yMax - (y - margins.top) / plotHeight * (range.yMax - range.yMin);
-    return { margins, plotWidth, plotHeight, range, px, py, xValue: xValue2, yValue };
+    return { margins, plotWidth, plotHeight, range, px, py, xValue, yValue };
   }
   function scatterSale(record) {
     return [
@@ -13698,7 +13698,7 @@ return true;`);
       context.strokeStyle = theme.primaryColor;
       context.stroke();
     }
-    salesPoints.push({ x, y, sale, axisValue: xValue });
+    salesPoints.push({ x, y, sale });
   }
   function pinnedSalePoint(sale) {
     if (!sale || !Number.isFinite(sale.latitude) || !Number.isFinite(sale.longitude)) return null;
@@ -13814,8 +13814,8 @@ return true;`);
     context.clip();
     context.fillStyle = theme.primaryColor;
     salesPoints = [];
-    const drawPoint = (xValue2, sale) => {
-      const x = px(xValue2);
+    const drawPoint = (xValue, sale) => {
+      const x = px(xValue);
       const y = py(sale[2]);
       if (x < margins.left || x > width - margins.right || y < margins.top || y > height - margins.bottom) return;
       const hovered = String(hoveredSaleId) === String(sale[5]);
@@ -13829,7 +13829,7 @@ return true;`);
         context.strokeStyle = theme.textColor;
         context.stroke();
       }
-      salesPoints.push({ x, y, sale });
+      salesPoints.push({ x, y, sale, axisValue: xValue });
     };
     const points = props.points || [];
     const pinnedValue = props.pinnedSaleValue;

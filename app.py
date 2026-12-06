@@ -74,8 +74,232 @@ h2, h3 {
         padding: 1.25rem 0.75rem 2rem;
     }
 }
+.dashboard-reorder-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem !important;
+}
+.dashboard-reorder-panel {
+    min-width: 0;
+}
+.dashboard-panel-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.5rem;
+}
+.dashboard-panel-heading h3 {
+    margin: 0;
+    font-size: 1.2rem;
+    letter-spacing: -0.02em;
+}
+.dashboard-panel-drag-handle {
+    display: grid;
+    flex: 0 0 auto;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    border-radius: 0.5rem;
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    color: inherit;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+.dashboard-panel-drag-handle:hover {
+    background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.dashboard-panel-drag-handle:active,
+.dashboard-panel-drag-handle.dashboard-panel-dragging {
+    cursor: grabbing;
+}
+.dashboard-panel-drag-handle svg {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+    opacity: 0.72;
+}
+.dashboard-reorder-panel.dashboard-drop-target {
+    outline: 2px solid #2f6fed;
+    outline-offset: 2px;
+}
+@media (max-width: 700px) {
+    .dashboard-reorder-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
 </style>
 """
+
+
+PANEL_REORDER_SCRIPT = """
+<script>
+(() => {
+  const panels = [
+    ["monthly", "panel_monthly"],
+    ["ranking", "panel_ranking"],
+    ["distribution", "panel_distribution"],
+    ["classes", "panel_classes"],
+    ["scatter", "panel_scatter"],
+    ["accessibility", "panel_accessibility"],
+  ];
+  const storageKey = "edmonton-sales-dashboard-panel-order-v1";
+  const state = window.__edmontonPanelReorder || (window.__edmontonPanelReorder = {
+    order: panels.map(([id]) => id),
+    draggedId: null,
+    dropTarget: null,
+    pointerDrag: null,
+    initialized: false,
+  });
+  const validOrder = (order) =>
+    Array.isArray(order)
+    && order.length === panels.length
+    && new Set(order).size === panels.length
+    && panels.every(([id]) => order.includes(id));
+
+  if (!state.initialized) {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(storageKey) || "null");
+      if (validOrder(saved)) state.order = saved;
+    } catch (error) {
+      console.warn("Could not load saved dashboard panel order.", error);
+    }
+
+    document.addEventListener("pointerdown", (event) => {
+      const handle = event.target.closest(".dashboard-panel-drag-handle");
+      if (!handle || event.button !== 0) return;
+      state.pointerDrag = {
+        id: handle.dataset.panelId,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+        handle,
+      };
+    });
+
+    document.addEventListener("pointermove", (event) => {
+      const drag = state.pointerDrag;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (!drag.active) {
+        if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
+        drag.active = true;
+        state.draggedId = drag.id;
+        drag.handle.classList.add("dashboard-panel-dragging");
+      }
+      event.preventDefault();
+      const target = document.elementFromPoint(event.clientX, event.clientY)
+        ?.closest(".dashboard-reorder-panel");
+      updateDropTarget(target && target.dataset.reorderPanelId !== drag.id ? target : null);
+    });
+
+    document.addEventListener("pointerup", (event) => {
+      const drag = state.pointerDrag;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (drag.active) {
+        const target = document.elementFromPoint(event.clientX, event.clientY)
+          ?.closest(".dashboard-reorder-panel");
+        if (target && target.dataset.reorderPanelId !== drag.id) {
+          reorderPanel(drag.id, target, event.clientX, event.clientY);
+        }
+      }
+      clearDragState();
+    });
+
+    document.addEventListener("pointercancel", clearDragState);
+    state.initialized = true;
+  }
+
+  function updateDropTarget(target) {
+    if (state.dropTarget === target) return;
+    if (state.dropTarget) state.dropTarget.classList.remove("dashboard-drop-target");
+    state.dropTarget = target;
+    if (target) target.classList.add("dashboard-drop-target");
+  }
+
+  function reorderPanel(draggedId, target, x, y) {
+    const rect = target.getBoundingClientRect();
+    const after = y > rect.top + rect.height / 2
+      || (y >= rect.top && y <= rect.bottom && x > rect.left + rect.width / 2);
+    const nextOrder = [...state.order];
+    nextOrder.splice(nextOrder.indexOf(draggedId), 1);
+    const targetIndex = nextOrder.indexOf(target.dataset.reorderPanelId);
+    nextOrder.splice(targetIndex + (after ? 1 : 0), 0, draggedId);
+    state.order = nextOrder;
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(state.order));
+    } catch (error) {
+      console.warn("Could not save dashboard panel order.", error);
+    }
+    applyOrder();
+  }
+
+  function clearDragState() {
+    updateDropTarget(null);
+    if (state.pointerDrag) {
+      state.pointerDrag.handle.classList.remove("dashboard-panel-dragging");
+    }
+    state.draggedId = null;
+    state.pointerDrag = null;
+  }
+
+  function applyOrder() {
+    const nodes = panels.map(([id, key]) => ({
+      id,
+      node: document.querySelector(`.st-key-${key}`),
+    }));
+    if (nodes.some(({ node }) => !node)) return false;
+    const items = nodes.map(({ id, node }) => ({ id, item: node.parentElement }));
+    const grid = items[0].item.parentElement;
+    if (items.some(({ item }) => item.parentElement !== grid)) {
+      console.warn("Dashboard panels do not share a layout container.");
+      return false;
+    }
+    grid.classList.add("dashboard-reorder-grid");
+    for (const { id, item } of items) {
+      item.classList.add("dashboard-reorder-panel");
+      item.dataset.reorderPanelId = id;
+      item.style.order = String(state.order.indexOf(id));
+    }
+    return true;
+  }
+
+  applyOrder();
+  if (!state.observer) {
+    state.observer = new MutationObserver(() => applyOrder());
+    state.observer.observe(document.body, { childList: true, subtree: true });
+  }
+})();
+</script>
+"""
+
+
+def panel_heading(title, panel_id):
+    st.markdown(
+        f"""
+        <div class="dashboard-panel-heading">
+            <h3>{title}</h3>
+            <button class="dashboard-panel-drag-handle" type="button"
+                    data-panel-id="{panel_id}"
+                    aria-label="Drag to rearrange {title}"
+                    title="Drag to rearrange">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="4" cy="4" r="1.25"></circle>
+                    <circle cx="12" cy="4" r="1.25"></circle>
+                    <circle cx="4" cy="8" r="1.25"></circle>
+                    <circle cx="12" cy="8" r="1.25"></circle>
+                    <circle cx="4" cy="12" r="1.25"></circle>
+                    <circle cx="12" cy="12" r="1.25"></circle>
+                </svg>
+            </button>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 @st.cache_data
 def load_data():
@@ -730,7 +954,7 @@ def main():
         st.caption(
             'Use Pan to move around, or Select to inspect and pin sale markers; clicking a neighbourhood filters it. '
             'Scroll to zoom. In Individual sales mode, up to '
-            f'{DISPLAY_POINT_LIMIT:,} points are shown per view.'
+            f'{DISPLAY_POINT_LIMIT:,} sales are shown on the map per view.'
         )
         map_state = st.session_state.get('interactive_map') or {}
         map_view = map_state.get('view')
@@ -789,15 +1013,13 @@ def main():
         st.info('No sales match these filters. Adjust a filter or reset to see results.')
     month_values = data.month.dropna()
     months = pd.period_range(month_values.min(), month_values.max(), freq='M').astype(str).tolist()
-    left,right = st.columns(2)
-    with left:
-        with st.container(border=True):
-            st.subheader('Median price and sales volume by month')
+    with st.container(key='reorderable_views'):
+        with st.container(border=True, key='panel_monthly'):
+            panel_heading('Median price and sales volume by month', 'monthly')
             st.caption('Median price requires at least 10 sales per month.')
-            chart(monthly(filtered,months),'monthly')
-    with right:
-        with st.container(border=True):
-            st.subheader('Neighbourhood ranking')
+            chart(monthly(filtered, months), 'monthly')
+        with st.container(border=True, key='panel_ranking'):
+            panel_heading('Neighbourhood ranking', 'ranking')
             highest = st.radio(
                 'Ranking',
                 ['Highest median', 'Lowest median'],
@@ -805,22 +1027,17 @@ def main():
                 label_visibility='collapsed',
             ) == 'Highest median'
             st.caption('Top 12 neighbourhoods with at least 15 sales.')
-            chart(ranking(base,highest,selected),'ranking')
-    left,right = st.columns(2)
-    with left:
-        with st.container(border=True):
-            st.subheader('Price distribution')
+            chart(ranking(base, highest, selected), 'ranking')
+        with st.container(border=True, key='panel_distribution'):
+            panel_heading('Price distribution', 'distribution')
             st.caption('Sales per $100K band.')
-            chart(distribution(filtered),'distribution')
-    with right:
-        with st.container(border=True):
-            st.subheader('Median price by property class')
+            chart(distribution(filtered), 'distribution')
+        with st.container(border=True, key='panel_classes'):
+            panel_heading('Median price by property class', 'classes')
             st.caption('At least 10 sales per class.')
-            chart(property_classes(filtered),'classes')
-    left,right = st.columns(2)
-    with left:
-        with st.container(border=True):
-            st.subheader('Price vs property characteristics')
+            chart(property_classes(filtered), 'classes')
+        with st.container(border=True, key='panel_scatter'):
+            panel_heading('Price vs property characteristics', 'scatter')
             variable = st.selectbox(
                 'Characteristic',
                 ['living_area','lot_size','year_built','bedrooms','bathrooms',*SCORES],
@@ -833,7 +1050,7 @@ def main():
             rho = chart_data['rho']
             st.caption(
                 f"Spearman correlation: {rho:.2f}; {chart_data['valid_count']:,} positive "
-                f"recorded values. Up to {DISPLAY_POINT_LIMIT:,} sales are shown in the visible area. "
+                f"recorded values. Up to {DISPLAY_POINT_LIMIT:,} sales are shown in the scatterplot's visible area. "
                 'Use the Pan/Select controls; hover for property details and select a point to pin it on the map.'
             )
             pinned_sale = st.session_state.get('pinned_sale')
@@ -857,10 +1074,10 @@ def main():
                 key=scatter_key,
                 default=None,
             )
-    with right:
-        with st.container(border=True):
-            st.subheader('Median price by accessibility score')
+        with st.container(border=True, key='panel_accessibility'):
+            panel_heading('Median price by accessibility score', 'accessibility')
             st.caption('Walk, transit and bike score bands with at least 5 sales.')
-            chart(accessibility(filtered),'accessibility')
+            chart(accessibility(filtered), 'accessibility')
+    st.html(PANEL_REORDER_SCRIPT, unsafe_allow_javascript=True)
 if __name__ == '__main__':
     main()
