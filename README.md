@@ -10,6 +10,13 @@ source .venv/bin/activate #mac
 ```
 
 ```sh
+cd interactive_chart/frontend
+npm install
+npm run build
+cd ../..
+```
+
+```sh
 python -m pip install -r requirements.txt
 uv pip install -r requirements.txt #if using uv
 
@@ -26,9 +33,3 @@ The map and property-characteristic scatterplot use a locally built interactive 
 The six analytics panels below the map can be rearranged by dragging the six-dot handle in each panel's top-right corner. Their order is saved in the browser; the filters and sales map stay fixed.
 
 To rebuild the component after editing its frontend:
-
-```sh
-cd interactive_chart/frontend
-npm install
-npm run build
-```
