@@ -15,6 +15,8 @@ SCORES = ['walk_score', 'transit_score', 'bike_score']
 DISPLAY_POINT_LIMIT = 1200
 SEARCH_COLUMNS = (
     'address',
+    'neighbourhood',
+    'property_class',
     'house_style',
     'L_exteriorConstruction1',
     'L_extras',
@@ -465,9 +467,9 @@ def filters(data):
             key='basement',
         )
         search_term = st.text_input(
-            'Search address or home details',
+            'Search address, neighbourhood, property class, or home details',
             key='transaction_search',
-            placeholder='Address, House Style, Exterior, Extra utilities, foundation, heat, material: separate with commas',
+            placeholder='Address, neighbourhood, property class, House Style, Exterior, Extra utilities, foundation, heat, material: separate with commas',
             help='Separate searches with commas; a sale matches any term in these fields. Filters the entire dashboard.',
         )
 
