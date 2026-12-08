@@ -1,5 +1,11 @@
 # Edmonton Housing Sales Dashboard (Python)
 
+## User Evaluation
+
+[User Evaluation Document](https://docs.google.com/document/d/1dyBZ4kggyvI62UuOoXWvllfuGGij6T7NS-j4a1hnB34/edit?tab=t.0)
+
+## Set-up
+
 Install and run from this folder:
 
 ```sh
@@ -24,7 +30,7 @@ python -m streamlit run app.py
 uv run streamlit run app.py
 ```
 
-Download data as sales.csv [https://docs.google.com/spreadsheets/d/13XtYcMW8JBv_9_zc9twrmmNZwQU6J5n6V7WuBFa-FNo/edit?gid=1897143376#gid=1897143376]
+Download data as [sales.csv](https://docs.google.com/spreadsheets/d/13XtYcMW8JBv_9_zc9twrmmNZwQU6J5n6V7WuBFa-FNo/edit?gid=1897143376#gid=1897143376)
 
 This Python implementation uses Pandas for calculations, Plotly for most charts, and Streamlit for controls.
 It keeps the original minimum sample sizes, price bands, map color percentiles, and full-dataset outlier baseline. The Streamlit layout follows the original's compact filter panel, KPI cards, and chart grid.
