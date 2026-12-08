@@ -715,8 +715,8 @@ def monthly(data, months):
     fig = make_subplots(specs=[[{'secondary_y': True}]])
     fig.add_trace(go.Bar(x=months,y=stats.sales.fillna(0),name='Sales',marker_color=COLORS[0],opacity=.5),secondary_y=True)
     fig.add_trace(go.Scatter(x=months,y=stats['median'].where(stats.sales>=10),name='Median price',mode='lines+markers',line_color=COLORS[1]),secondary_y=False)
-    fig.update_yaxes(tickprefix='$',secondary_y=False)
-    fig.update_yaxes(title_text='Sales',secondary_y=True)
+    fig.update_yaxes(tickprefix='$', rangemode='tozero', secondary_y=False)
+    fig.update_yaxes(title_text='Sales', rangemode='tozero', secondary_y=True)
     return fig
 
 
@@ -730,7 +730,7 @@ def ranking(data, highest, selected):
 
 def distribution(data):
     bins = (data.price // 100000).clip(0,15).astype(int).value_counts().reindex(range(16),fill_value=0)
-    labels = [f'${i*100}K' for i in range(15)]+['$1.5M+']
+    labels = [f'${i*100}K' for i in range(10)] + [f'${i/10:.1f}M' for i in range(10, 15)] + ['$1.5M+']
     return go.Figure(go.Bar(x=labels,y=bins,marker_color=COLORS[0])).update_yaxes(title='Sales')
 
 
