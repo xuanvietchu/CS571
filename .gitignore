@@ -1,5 +1,4 @@
 .venv
-*.csv
 *.html
 interactive_chart/frontend/node_modules/
 !interactive_chart/frontend/src/index.html
