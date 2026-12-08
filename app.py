@@ -355,9 +355,9 @@ def filter_searchable_sales(data, search_term):
     if not terms:
         return data
     searchable = data.loc[:, SEARCH_COLUMNS].astype('string')
-    matches = pd.Series(False, index=data.index)
+    matches = pd.Series(True, index=data.index)
     for term in terms:
-        matches |= searchable.apply(
+        matches &= searchable.apply(
             lambda column: column.str.contains(
                 term, case=False, regex=False, na=False
             )
@@ -470,7 +470,7 @@ def filters(data):
             'Search address, neighbourhood, property class, or home details',
             key='transaction_search',
             placeholder='Address, neighbourhood, property class, House Style, Exterior, Extra utilities, foundation, heat, material: separate with commas',
-            help='Separate searches with commas; a sale matches any term in these fields. Filters the entire dashboard.',
+            help='Separate searches with commas; a sale must match every term in at least one searchable field. Terms can match different fields. Filters the entire dashboard.',
         )
 
         mask = data.price.ge(minimum)
