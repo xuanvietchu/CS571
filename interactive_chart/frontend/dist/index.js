@@ -13518,6 +13518,7 @@ return true;`);
   var context = canvas.getContext("2d");
   var status = document.getElementById("status");
   var reset = document.getElementById("reset");
+  var basemapToggle = document.getElementById("basemap-toggle");
   var mapModes = document.getElementById("map-modes");
   var panModeButton = document.getElementById("pan-mode");
   var selectModeButton = document.getElementById("select-mode");
@@ -13544,6 +13545,8 @@ return true;`);
   var salesPoints = [];
   var reportTimer = null;
   var currentSignature = "";
+  var mapTiles = /* @__PURE__ */ new Map();
+  var basemapVisible = true;
   var fallbackTheme = {
     backgroundColor: "#ffffff",
     secondaryBackgroundColor: "#f5f6f8",
@@ -13643,6 +13646,57 @@ return true;`);
     const yValue = (y) => range.yMax - (y - margins.top) / plotHeight * (range.yMax - range.yMin);
     return { margins, plotWidth, plotHeight, range, px, py, xValue, yValue };
   }
+  function mercatorTile(latitude, longitude, zoom) {
+    const count = 2 ** zoom;
+    const x = (longitude + 180) / 360 * count;
+    const lat = Math.max(-85.0511, Math.min(85.0511, latitude));
+    const radians = lat * Math.PI / 180;
+    const y = (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * count;
+    return { x, y };
+  }
+  function drawRoadAndWaterTiles(projection) {
+    const bounds = mapViewport();
+    const tileZoom = Math.max(10, Math.min(17, Math.round(Math.log2(
+      projection.baseScale * mapView.zoom * 360 / 256
+    ))));
+    const northwest = mercatorTile(bounds.north, bounds.west, tileZoom);
+    const southeast = mercatorTile(bounds.south, bounds.east, tileZoom);
+    const count = 2 ** tileZoom;
+    const firstX = Math.floor(northwest.x);
+    const lastX = Math.floor(southeast.x);
+    const firstY = Math.floor(northwest.y);
+    const lastY = Math.floor(southeast.y);
+    for (let tileX = firstX; tileX <= lastX; tileX += 1) {
+      for (let tileY = firstY; tileY <= lastY; tileY += 1) {
+        if (tileY < 0 || tileY >= count) continue;
+        const wrappedX = (tileX % count + count) % count;
+        const key = `${tileZoom}/${wrappedX}/${tileY}`;
+        let tile = mapTiles.get(key);
+        if (!tile) {
+          const image = new Image();
+          tile = { image, loaded: false };
+          mapTiles.set(key, tile);
+          image.onload = () => {
+            tile.loaded = true;
+            draw();
+          };
+          image.onerror = () => mapTiles.delete(key);
+          image.src = `https://tile.openstreetmap.org/${key}.png`;
+        }
+        if (!tile.loaded) continue;
+        const west = wrappedX / count * 360 - 180;
+        const east = (wrappedX + 1) / count * 360 - 180;
+        const latAt = (y2) => 180 / Math.PI * Math.atan(Math.sinh(Math.PI * (1 - 2 * y2 / count)));
+        const north = latAt(tileY);
+        const south = latAt(tileY + 1);
+        const x = projection.mapX(west);
+        const y = projection.mapY(north);
+        const tileWidth = projection.mapX(east) - x;
+        const tileHeight = projection.mapY(south) - y;
+        context.drawImage(tile.image, x, y, tileWidth, tileHeight);
+      }
+    }
+  }
   function scatterSale(record) {
     return [
       record.latitude,
@@ -13723,6 +13777,7 @@ return true;`);
     context.clearRect(0, 0, width, height);
     context.fillStyle = theme.backgroundColor;
     context.fillRect(0, 0, width, height);
+    if (basemapVisible) drawRoadAndWaterTiles(projection);
     featurePaths = [];
     for (const feature of props.neighbourhoods || []) {
       const path = new Path2D();
@@ -13739,7 +13794,7 @@ return true;`);
       const hovered = interactionMode === "select" && feature.name === hoveredNeighborhood;
       const dimmed = props.selected !== "All" && !selected;
       const hasMedian = Number.isFinite(feature.median);
-      context.globalAlpha = dimmed ? 0.3 : 1;
+      context.globalAlpha = dimmed ? 0.22 : 0.68;
       context.fillStyle = props.mode === "Neighbourhood median price" && hasMedian ? colorAt(feature.median, props.medianRange) : theme.secondaryBackgroundColor;
       context.fill(path, "evenodd");
       if (selected || hovered) {
@@ -13753,6 +13808,14 @@ return true;`);
       context.stroke(path);
       context.globalAlpha = 1;
       featurePaths.push({ path, feature });
+    }
+    if (basemapVisible) {
+      context.globalAlpha = 0.85;
+      context.fillStyle = "#273444";
+      context.font = `10px ${theme.font || "sans-serif"}`;
+      context.textAlign = "right";
+      context.fillText("\xA9 OpenStreetMap contributors", width - 10, height - 8);
+      context.globalAlpha = 1;
     }
     salesPoints = [];
     const points = props.mode === "Individual sales" ? props.points || [] : [];
@@ -14258,6 +14321,12 @@ Sales: ${feature.sales.toLocaleString()}`;
   });
   panModeButton.addEventListener("click", () => setInteractionMode("pan"));
   selectModeButton.addEventListener("click", () => setInteractionMode("select"));
+  basemapToggle.addEventListener("click", () => {
+    basemapVisible = !basemapVisible;
+    basemapToggle.textContent = `Basemap: ${basemapVisible ? "On" : "Off"}`;
+    basemapToggle.setAttribute("aria-pressed", String(basemapVisible));
+    draw();
+  });
   reset.addEventListener("click", () => {
     resetView();
     draw();
@@ -14305,6 +14374,9 @@ Sales: ${feature.sales.toLocaleString()}`;
       canvas.style.height = `${props.height || 390}px`;
     }
     mapModes.hidden = false;
+    basemapToggle.hidden = props.kind !== "map";
+    basemapToggle.textContent = `Basemap: ${basemapVisible ? "On" : "Off"}`;
+    basemapToggle.setAttribute("aria-pressed", String(basemapVisible));
     canvas.classList.toggle("select-mode", interactionMode === "select");
     panModeButton.setAttribute("aria-label", props.kind === "map" ? "Pan map" : "Pan scatterplot");
     panModeButton.title = props.kind === "map" ? "Drag to pan the map" : "Drag to pan the scatterplot";

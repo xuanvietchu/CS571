@@ -78,6 +78,11 @@
         background: var(--app-primary, #2f6fed);
         color: #fff;
       }
+      #basemap-toggle[aria-pressed="true"] {
+        border-color: var(--app-primary, #2f6fed);
+        background: var(--app-primary, #2f6fed);
+        color: #fff;
+      }
       #map-modes button {
         display: grid;
         width: 32px;
@@ -200,6 +205,7 @@
       <div id="toolbar">
         <span id="status"></span>
         <div id="actions">
+          <button id="basemap-toggle" type="button" aria-pressed="true" title="Show or hide roads, water, and green spaces">Basemap: On</button>
           <div id="map-modes" role="group" aria-label="Chart interaction mode" hidden>
             <button id="pan-mode" type="button" aria-label="Pan chart" aria-pressed="true" title="Drag to pan">
               <svg viewBox="0 0 24 24" aria-hidden="true">
